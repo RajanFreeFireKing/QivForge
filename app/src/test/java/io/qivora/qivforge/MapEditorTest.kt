@@ -145,6 +145,41 @@ class MapEditorTest {
     }
 
     @Test
+    fun testPhase5ScatterMarkersThumbnailsAndJson() {
+        assertEquals(10, MapToolMode.SCATTER.nativeId)
+        assertEquals(11, MapToolMode.MARKER_PIN.nativeId)
+        assertEquals(4, BrMarkerType.entries.size)
+        assertTrue(BrMarkerType.PLAYER_SPAWN.assetId == "marker_player")
+        assertTrue(ScatterBiomeMode.GRASS_AND_TREES.assetIds.contains("grass"))
+        assertTrue(ScatterBiomeMode.GRASS_AND_TREES.assetIds.contains("tree"))
+
+        // Verify pure isometric projection math stays finite and centered
+        val isoCenter = AssetThumbnailGenerator.projectPointIsometric(0f, 0f, 0f, 96f)
+        assertEquals(48f, isoCenter[0], 0.01f)
+        val isoTop = AssetThumbnailGenerator.projectPointIsometric(0f, 1f, 0f, 96f)
+        assertTrue(isoTop[1] < isoCenter[1])
+
+        // Scene JSON contains explicit "markers" block for game-server/runtime use
+        val sceneJson = MapLayoutSerializer.buildSceneJson(
+            lowPolyPreview = true,
+            lowRamSafeMode = true,
+            cameraLock = true,
+            customModels = emptyList(),
+            waterEnabled = true,
+            waterLevelMeters = 2.0f
+        )
+        assertTrue(sceneJson.isSuccess)
+        assertTrue(sceneJson.getOrThrow().contains("\"markers\""))
+
+        if (!NativeBridge.isNativeLoaded()) {
+            NativeBridge.mapSetScatterSettings(arrayOf("grass", "tree"), 0.6f, true, true)
+            assertEquals(0, NativeBridge.mapApplyScatterAt(1200f, 1200f, false))
+            NativeBridge.mapSetActiveMarkerAsset("marker_loot")
+            assertEquals(null, NativeBridge.mapGetModelPreviewTriangles("house"))
+        }
+    }
+
+    @Test
     fun testNativeBridgeMapEditorHostSafety() {
         if (!NativeBridge.isNativeLoaded()) {
             NativeBridge.mapInitDefault()

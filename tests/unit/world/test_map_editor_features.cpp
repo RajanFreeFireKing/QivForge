@@ -304,6 +304,23 @@ void TestPhase4RoadSplineAndCatmullRom() {
     std::cout << "[PASS] TestPhase4RoadSplineAndCatmullRom" << std::endl;
 }
 
+void TestPhase5BattleRoyaleMarkerPresetsAndMeshes() {
+    std::cout << "[RUN] TestPhase5BattleRoyaleMarkerPresetsAndMeshes..." << std::endl;
+
+    const char* markerIds[] = {"marker_player", "marker_loot", "marker_vehicle", "marker_zone"};
+    for (const char* id : markerIds) {
+        GltfModel m = GltfImporter::CreatePresetProp(id);
+        assert(m.valid);
+        assert(!m.meshes.empty());
+        assert(m.totalVertices >= 12);
+        assert(m.totalTriangles >= 12);
+        assert(m.boundingRadius > 0.5f);
+        assert(m.maxBounds[1] > m.minBounds[1]);
+    }
+
+    std::cout << "[PASS] TestPhase5BattleRoyaleMarkerPresetsAndMeshes" << std::endl;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "  MAP EDITOR ENGINE UNIT TESTS          " << std::endl;
@@ -314,6 +331,7 @@ int main() {
     TestExportGlbObjAndReimportWithAnimations();
     TestPhase3StampsGaussianAndNoiseBrush();
     TestPhase4RoadSplineAndCatmullRom();
+    TestPhase5BattleRoyaleMarkerPresetsAndMeshes();
 
     std::cout << "ALL MAP EDITOR ENGINE TESTS PASSED!" << std::endl;
     return 0;

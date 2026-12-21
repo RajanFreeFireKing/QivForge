@@ -178,7 +178,35 @@ object MapLayoutSerializer {
             root.put("customAssets", assetsArr)
 
             val propsJsonStr = NativeBridge.mapGetPropsJson()
-            root.put("props", JSONArray(propsJsonStr))
+            val propsArr = JSONArray(propsJsonStr)
+            root.put("props", propsArr)
+
+            // Phase 5: Explicit Battle Royale Marker Pins summary with exact world X/Y/Z
+            val markersArr = JSONArray()
+            for (i in 0 until propsArr.length()) {
+                val pObj = propsArr.optJSONObject(i) ?: continue
+                val aid = pObj.optString("assetId")
+                val cat = pObj.optString("category")
+                if (cat == "Markers" || aid.startsWith("marker_")) {
+                    val pos = pObj.optJSONArray("pos")
+                    val rot = pObj.optJSONArray("rot")
+                    val mObj = JSONObject()
+                    mObj.put("id", pObj.optInt("id", 0))
+                    mObj.put(
+                        "type",
+                        BrMarkerType.entries.firstOrNull { it.assetId == aid }?.label
+                            ?: pObj.optString("name", aid)
+                    )
+                    mObj.put("assetId", aid)
+                    mObj.put("name", pObj.optString("name"))
+                    mObj.put("x", pos?.optDouble(0, 0.0) ?: 0.0)
+                    mObj.put("y", pos?.optDouble(1, 0.0) ?: 0.0)
+                    mObj.put("z", pos?.optDouble(2, 0.0) ?: 0.0)
+                    mObj.put("yawDeg", rot?.optDouble(1, 0.0) ?: 0.0)
+                    markersArr.put(mObj)
+                }
+            }
+            root.put("markers", markersArr)
 
             val prefabsJsonStr = NativeBridge.mapGetPrefabsJson()
             root.put("prefabs", JSONArray(prefabsJsonStr))
@@ -252,15 +280,18 @@ object MapLayoutSerializer {
 
             // Restore props
             val propsArr = root.optJSONArray("props")
+            val restoredIds = HashSet<Int>()
             if (propsArr != null) {
                 NativeBridge.mapClearProps()
                 for (i in 0 until propsArr.length()) {
                     val pObj = propsArr.getJSONObject(i)
+                    val pId = pObj.optInt("id", i + 1)
+                    restoredIds.add(pId)
                     val pos = pObj.optJSONArray("pos")
                     val rot = pObj.optJSONArray("rot")
                     val sc = pObj.optJSONArray("scale")
                     NativeBridge.mapAddRestoredProp(
-                        id = pObj.optInt("id", i + 1),
+                        id = pId,
                         parentId = pObj.optInt("parentId", 0),
                         assetId = pObj.optString("assetId", "house"),
                         name = pObj.optString("name", "Prop_${i + 1}"),
@@ -280,6 +311,39 @@ object MapLayoutSerializer {
                         animPlaying = pObj.optBoolean("animPlaying", true),
                         animLoop = pObj.optBoolean("animLoop", true),
                         animTime = pObj.optDouble("animTime", 0.0).toFloat()
+                    )
+                }
+            }
+
+            // Fallback: restore standalone marker pins from "markers" if absent from "props"
+            val markersArr = root.optJSONArray("markers")
+            if (markersArr != null) {
+                for (i in 0 until markersArr.length()) {
+                    val mObj = markersArr.optJSONObject(i) ?: continue
+                    val mId = mObj.optInt("id", 90000 + i)
+                    if (restoredIds.contains(mId)) continue
+                    val aid = mObj.optString("assetId", "marker_player")
+                    NativeBridge.mapAddRestoredProp(
+                        id = mId,
+                        parentId = 0,
+                        assetId = aid,
+                        name = mObj.optString("name", mObj.optString("type", "Marker_${i + 1}")),
+                        category = "Markers",
+                        visible = true,
+                        locked = false,
+                        px = mObj.optDouble("x", 0.0).toFloat(),
+                        py = mObj.optDouble("y", 0.0).toFloat(),
+                        pz = mObj.optDouble("z", 0.0).toFloat(),
+                        rx = 0f,
+                        ry = mObj.optDouble("yawDeg", 0.0).toFloat(),
+                        rz = 0f,
+                        sx = 1.8f,
+                        sy = 1.8f,
+                        sz = 1.8f,
+                        animIdx = 0,
+                        animPlaying = false,
+                        animLoop = true,
+                        animTime = 0f
                     )
                 }
             }

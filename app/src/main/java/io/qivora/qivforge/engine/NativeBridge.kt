@@ -312,6 +312,27 @@ object NativeBridge {
         if (isLoaded) nativeMapSetWaterSettings(enabled, waterLevelMeters)
     }
 
+    fun mapSetScatterSettings(
+        assetIds: Array<String>,
+        density: Float,
+        randomScale: Boolean,
+        randomRot: Boolean,
+        minScale: Float = 0.78f,
+        maxScale: Float = 1.48f
+    ) {
+        if (isLoaded) nativeMapSetScatterSettings(assetIds, density, randomScale, randomRot, minScale, maxScale)
+    }
+
+    fun mapApplyScatterAt(worldX: Float = 0f, worldZ: Float = 0f, atCameraTarget: Boolean = true): Int =
+        if (isLoaded) nativeMapApplyScatterAt(worldX, worldZ, atCameraTarget) else 0
+
+    fun mapSetActiveMarkerAsset(assetId: String) {
+        if (isLoaded) nativeMapSetActiveMarkerAsset(assetId)
+    }
+
+    fun mapGetModelPreviewTriangles(assetId: String, maxTris: Int = 96): FloatArray? =
+        if (isLoaded) nativeMapGetModelPreviewTriangles(assetId, maxTris) else null
+
     fun mapSetPerfSettings(
         lowPoly: Boolean,
         lowRam: Boolean,
@@ -729,4 +750,11 @@ object NativeBridge {
     private external fun nativeMapGetRoadsJson(): String
     private external fun nativeMapAddRestoredRoad(id: Int, name: String, widthMeters: Float, autoFlatten: Boolean, ptsXYZ: FloatArray)
     private external fun nativeMapSetWaterSettings(enabled: Boolean, waterLevelMeters: Float)
+    private external fun nativeMapSetScatterSettings(
+        assetIds: Array<String>, density: Float, randomScale: Boolean, randomRot: Boolean,
+        minScale: Float, maxScale: Float
+    )
+    private external fun nativeMapApplyScatterAt(worldX: Float, worldZ: Float, atCameraTarget: Boolean): Int
+    private external fun nativeMapSetActiveMarkerAsset(assetId: String)
+    private external fun nativeMapGetModelPreviewTriangles(assetId: String, maxTris: Int): FloatArray?
 }

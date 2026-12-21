@@ -155,6 +155,14 @@ public:
     void SetWaterSettings(bool enabled, float waterLevelMeters);
     void GetWaterSettings(bool& outEnabled, float& outWaterLevel) const;
 
+    // Phase 5: Foliage Scatter Brush, Marker Pins & 3D Preview Thumbnails
+    void SetScatterSettings(const std::vector<std::string>& assetIds, float density,
+                            bool randomScale, bool randomRot, float minScale, float maxScale);
+    int32_t ApplyScatterAt(float worldX, float worldZ, bool pushUndoSnapshot = false);
+    void SetActiveMarkerAsset(const std::string& assetId);
+    bool GetModelPreviewTriangles(const std::string& assetId, int32_t maxTris,
+                                  std::vector<float>& outTriData) const;
+
     // Godot-inspired Multi-Touch Camera Controls (Full-Range Zoom & Smooth Pan/Orbit/Focus)
     void OrbitCamera(float deltaYawDeg, float deltaPitchDeg);
     void PanCamera(float deltaNormX, float deltaNormY);
@@ -357,6 +365,17 @@ private:
     float m_gizmoDragDeltaX = 0.0f;
     float m_gizmoDragDeltaY = 0.0f;
     uint32_t m_rngState = 0x9E3779B9u;
+
+    // Phase 5: Foliage Scatter Brush & Battle Royale Marker State
+    bool m_isScatterDragging = false;
+    float m_lastScatterPos[2] = {-1e6f, -1e6f};
+    std::vector<std::string> m_scatterAssets = {"grass", "tree"};
+    float m_scatterDensity = 0.55f;
+    bool m_scatterRandomScale = true;
+    bool m_scatterRandomRot = true;
+    float m_scatterMinScale = 0.78f;
+    float m_scatterMaxScale = 1.48f;
+    std::string m_activeMarkerAsset = "marker_player";
 
     // Unified Undo / Redo Stacks
     std::vector<UnifiedUndoRecord> m_undoTimeline;

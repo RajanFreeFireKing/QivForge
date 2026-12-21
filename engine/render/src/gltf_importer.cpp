@@ -1378,6 +1378,38 @@ GltfModel GltfImporter::CreatePresetProp(const std::string& presetId) {
         AppendBox(mesh, 0.7f, 0.65f, 0.5f, 1.6f, 1.3f, 1.5f, 0.42f, 0.40f, 0.39f);
         AppendConeOrPyramid(mesh, -0.3f, 1.3f, -0.1f, 1.3f, 0.9f, 5, 0.52f, 0.50f, 0.48f);
         model.meshes.push_back(std::move(mesh));
+    } else if (presetId == "marker_player") {
+        model.name = "Player_Spawn";
+        GltfMesh mesh;
+        mesh.name = "PlayerMarkerMesh";
+        AppendBox(mesh, 0.0f, 0.14f, 0.0f, 2.6f, 0.28f, 2.6f, 0.08f, 0.32f, 0.44f);
+        AppendBox(mesh, 0.0f, 2.1f, 0.0f, 0.42f, 3.8f, 0.42f, 0.14f, 0.92f, 1.0f);
+        AppendConeOrPyramid(mesh, 0.0f, 3.9f, 0.0f, 1.05f, 1.6f, 4, 0.22f, 0.96f, 1.0f);
+        model.meshes.push_back(std::move(mesh));
+    } else if (presetId == "marker_loot") {
+        model.name = "Loot_Spot";
+        GltfMesh mesh;
+        mesh.name = "LootMarkerMesh";
+        AppendBox(mesh, 0.0f, 0.55f, 0.0f, 1.9f, 1.1f, 1.3f, 0.85f, 0.62f, 0.12f);
+        AppendBox(mesh, 0.0f, 2.4f, 0.0f, 0.36f, 2.6f, 0.36f, 1.0f, 0.84f, 0.18f);
+        AppendConeOrPyramid(mesh, 0.0f, 3.7f, 0.0f, 0.95f, 1.3f, 4, 1.0f, 0.92f, 0.32f);
+        model.meshes.push_back(std::move(mesh));
+    } else if (presetId == "marker_vehicle") {
+        model.name = "Vehicle_Spawn";
+        GltfMesh mesh;
+        mesh.name = "VehicleMarkerMesh";
+        AppendBox(mesh, 0.0f, 0.16f, 0.0f, 4.4f, 0.32f, 2.8f, 0.16f, 0.28f, 0.55f);
+        AppendBox(mesh, 0.0f, 0.72f, 0.0f, 2.4f, 0.80f, 1.5f, 0.24f, 0.58f, 1.0f);
+        AppendConeOrPyramid(mesh, 0.0f, 2.2f, 0.0f, 0.85f, 1.4f, 4, 0.40f, 0.76f, 1.0f);
+        model.meshes.push_back(std::move(mesh));
+    } else if (presetId == "marker_zone") {
+        model.name = "Safe_Zone";
+        GltfMesh mesh;
+        mesh.name = "ZoneMarkerMesh";
+        AppendBox(mesh, 0.0f, 0.22f, 0.0f, 3.4f, 0.44f, 3.4f, 0.58f, 0.14f, 0.38f);
+        AppendBox(mesh, 0.0f, 2.6f, 0.0f, 0.52f, 4.6f, 0.52f, 0.98f, 0.24f, 0.62f);
+        AppendConeOrPyramid(mesh, 0.0f, 4.9f, 0.0f, 1.35f, 1.8f, 6, 1.0f, 0.42f, 0.78f);
+        model.meshes.push_back(std::move(mesh));
     } else {
         // Articulated animated Character Bot with Idle & Walk embedded animations!
         model.name = "CharacterBot";

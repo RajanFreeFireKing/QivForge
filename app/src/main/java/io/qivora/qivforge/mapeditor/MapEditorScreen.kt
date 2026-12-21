@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,9 +24,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -145,6 +149,33 @@ fun MapEditorScreen(
     var waterLevelMeters by remember { mutableFloatStateOf(2.0f) }
     var showWaterBar by remember { mutableStateOf(false) }
 
+    // Phase 5 Foliage Scatter Brush, Asset Thumbnails, Favorites & Battle Royale Marker Pins
+    val mapPrefs = remember(context) {
+        context.getSharedPreferences("qivforge_map_prefs", Context.MODE_PRIVATE)
+    }
+    var favoriteAssetIds by remember {
+        mutableStateOf(
+            mapPrefs.getStringSet("favorite_assets", setOf("house", "tree"))?.toSet()
+                ?: setOf("house", "tree")
+        )
+    }
+    var assetFilterTab by remember { mutableStateOf(AssetLibraryFilter.ALL) }
+    var scatterBiome by remember { mutableStateOf(ScatterBiomeMode.GRASS_AND_TREES) }
+    var scatterDensity by remember { mutableFloatStateOf(0.55f) }
+    var scatterRandomScale by remember { mutableStateOf(true) }
+    var scatterRandomRot by remember { mutableStateOf(true) }
+    var activeMarkerType by remember { mutableStateOf(BrMarkerType.PLAYER_SPAWN) }
+
+    fun toggleFavoriteAsset(assetId: String) {
+        val updated = if (favoriteAssetIds.contains(assetId)) {
+            favoriteAssetIds - assetId
+        } else {
+            favoriteAssetIds + assetId
+        }
+        favoriteAssetIds = updated
+        mapPrefs.edit().putStringSet("favorite_assets", updated).apply()
+    }
+
     // Modals
     var showHeightmapModal by remember { mutableStateOf(false) }
     var showJsonModal by remember { mutableStateOf(false) }
@@ -188,6 +219,20 @@ fun MapEditorScreen(
         )
         NativeBridge.mapSetRoadSettings(roadWidthMeters, roadAutoFlatten)
         NativeBridge.mapSetWaterSettings(waterEnabled, waterLevelMeters)
+        val scatterList = if (activePlacementAsset.startsWith("custom_") && toolMode == MapToolMode.SCATTER) {
+            (scatterBiome.assetIds + activePlacementAsset).toTypedArray()
+        } else {
+            scatterBiome.assetIds.toTypedArray()
+        }
+        NativeBridge.mapSetScatterSettings(
+            assetIds = scatterList,
+            density = scatterDensity,
+            randomScale = scatterRandomScale,
+            randomRot = scatterRandomRot,
+            minScale = 0.78f,
+            maxScale = 1.48f
+        )
+        NativeBridge.mapSetActiveMarkerAsset(activeMarkerType.assetId)
         NativeBridge.mapSetPlacementOptions(randomRotScaleOnPlace, autoAlignSlope, multiSelectMode)
         NativeBridge.mapSetPerfSettings(
             lowPoly = lowPolyPreview,
@@ -304,6 +349,7 @@ fun MapEditorScreen(
         toolMode, sculptBrush, brushSizeMeters, brushStrength, brushFalloff, brushShapeMode,
         selectedSplatLayer, stampPreset, stampSizeMeters, stampHeightMeters, stampRotationDeg,
         roadWidthMeters, roadAutoFlatten, waterEnabled, waterLevelMeters,
+        scatterBiome, scatterDensity, scatterRandomScale, scatterRandomRot, activeMarkerType,
         lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
         visualSettings, isPreviewPlaying, randomRotScaleOnPlace, autoAlignSlope, multiSelectMode
     ) {
@@ -481,6 +527,7 @@ fun MapEditorScreen(
                 }
 
                 if (regResult == "OK") {
+                    AssetThumbnailGenerator.invalidate(assetId)
                     withContext(Dispatchers.IO) {
                         val cachedName = "$assetId.${if (isGlb) "glb" else "gltf"}"
                         File(File(workspaceDir, "assets"), cachedName).writeBytes(bytes)
@@ -720,6 +767,8 @@ fun MapEditorScreen(
                     toolMode != MapToolMode.PLACE &&
                         toolMode != MapToolMode.STAMP &&
                         toolMode != MapToolMode.ROAD_SPLINE &&
+                        toolMode != MapToolMode.SCATTER &&
+                        toolMode != MapToolMode.MARKER_PIN &&
                         toolMode != MapToolMode.RULER &&
                         !marqueeBoxMode
                     ),
@@ -1106,6 +1155,15 @@ fun MapEditorScreen(
                         waterEnabled = waterEnabled,
                         waterLevelMeters = waterLevelMeters,
                         showWaterBar = showWaterBar,
+                        cameraLockDuringPaint = cameraLockDuringPaint,
+                        scatterBiome = scatterBiome,
+                        scatterDensity = scatterDensity,
+                        scatterRandomScale = scatterRandomScale,
+                        scatterRandomRot = scatterRandomRot,
+                        activeMarkerType = activeMarkerType,
+                        propsList = propsList,
+                        assetFilterTab = assetFilterTab,
+                        favoriteAssetIds = favoriteAssetIds,
                         activePlacementAsset = activePlacementAsset,
                         customAssets = customAssets,
                         prefabsList = prefabsList,
@@ -1161,6 +1219,38 @@ fun MapEditorScreen(
                         onToggleWaterBar = { showWaterBar = !showWaterBar },
                         onToggleWaterEnabled = { waterEnabled = !waterEnabled; isDirty = true },
                         onWaterLevelChange = { waterLevelMeters = it; isDirty = true },
+                        onToggleCameraLock = { cameraLockDuringPaint = !cameraLockDuringPaint },
+                        onSelectScatterBiome = { scatterBiome = it },
+                        onScatterDensityChange = { scatterDensity = it },
+                        onToggleScatterRandomScale = { scatterRandomScale = !scatterRandomScale },
+                        onToggleScatterRandomRot = { scatterRandomRot = !scatterRandomRot },
+                        onScatterBurstCenter = {
+                            val cnt = NativeBridge.mapApplyScatterAt(0f, 0f, atCameraTarget = true)
+                            if (cnt > 0) {
+                                isDirty = true
+                                syncStateFromNative()
+                                Toast.makeText(context, "Scattered $cnt foliage props!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onSelectMarkerType = { m ->
+                            activeMarkerType = m
+                            NativeBridge.mapSetActiveMarkerAsset(m.assetId)
+                        },
+                        onDropMarkerCenter = {
+                            val cam = NativeBridge.mapGetCamera()
+                            val pid = NativeBridge.mapPlacePropAt(activeMarkerType.assetId, cam[0], cam[2])
+                            if (pid > 0) {
+                                isDirty = true
+                                syncStateFromNative()
+                                Toast.makeText(
+                                    context,
+                                    "Pinned ${activeMarkerType.label} @ (${cam[0].toInt()}m, ${cam[2].toInt()}m)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onSelectAssetFilter = { assetFilterTab = it },
+                        onToggleFavoriteAsset = { id -> toggleFavoriteAsset(id) },
                         onSelectSplatLayer = { selectedSplatLayer = it },
                         onImportLayerTexture = { layerIdx ->
                             pendingCustomTexLayer = layerIdx
@@ -1541,6 +1631,25 @@ private fun BottomGlassToolBar(
     waterEnabled: Boolean,
     waterLevelMeters: Float,
     showWaterBar: Boolean,
+    cameraLockDuringPaint: Boolean,
+    scatterBiome: ScatterBiomeMode,
+    scatterDensity: Float,
+    scatterRandomScale: Boolean,
+    scatterRandomRot: Boolean,
+    activeMarkerType: BrMarkerType,
+    propsList: List<MapPropUiItem>,
+    assetFilterTab: AssetLibraryFilter,
+    favoriteAssetIds: Set<String>,
+    onToggleCameraLock: () -> Unit,
+    onSelectScatterBiome: (ScatterBiomeMode) -> Unit,
+    onScatterDensityChange: (Float) -> Unit,
+    onToggleScatterRandomScale: () -> Unit,
+    onToggleScatterRandomRot: () -> Unit,
+    onScatterBurstCenter: () -> Unit,
+    onSelectMarkerType: (BrMarkerType) -> Unit,
+    onDropMarkerCenter: () -> Unit,
+    onSelectAssetFilter: (AssetLibraryFilter) -> Unit,
+    onToggleFavoriteAsset: (String) -> Unit,
     onSelectSplatLayer: (Int) -> Unit,
     onImportLayerTexture: (Int) -> Unit,
     onResetLayerTexture: (Int) -> Unit,
@@ -1582,6 +1691,8 @@ private fun BottomGlassToolBar(
                     MapToolMode.STAMP to "Stamp",
                     MapToolMode.PAINT to "Paint",
                     MapToolMode.ROAD_SPLINE to "Road",
+                    MapToolMode.SCATTER to "Scatter",
+                    MapToolMode.MARKER_PIN to "Markers",
                     MapToolMode.PLACE to "Assets & Place"
                 ).forEach { (mode, title) ->
                     val active = when (mode) {
@@ -1871,14 +1982,129 @@ private fun BottomGlassToolBar(
                     }
                 }
 
+                MapToolMode.SCATTER -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ScatterBiomeMode.entries.forEach { b ->
+                            FilterChip(
+                                selected = scatterBiome == b,
+                                onClick = { onSelectScatterBiome(b) },
+                                label = { Text(b.label, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                        FilterChip(
+                            selected = scatterRandomScale,
+                            onClick = onToggleScatterRandomScale,
+                            label = { Text("Rnd Scale", fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                        FilterChip(
+                            selected = scatterRandomRot,
+                            onClick = onToggleScatterRandomRot,
+                            label = { Text("Rnd Rot", fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                        FilterChip(
+                            selected = cameraLockDuringPaint,
+                            onClick = onToggleCameraLock,
+                            label = { Text(if (cameraLockDuringPaint) "1F Scatter" else "1F Orbit", fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                        OutlinedButton(
+                            onClick = onScatterBurstCenter,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Text("Burst Here", fontSize = 10.sp, color = GodotHudColors.SuccessGreen)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Density ${(scatterDensity * 100).toInt()}%", color = GodotHudColors.TextPrimary, fontSize = 10.sp, modifier = Modifier.width(74.dp))
+                            Slider(
+                                value = scatterDensity,
+                                onValueChange = onScatterDensityChange,
+                                valueRange = 0.1f..1.0f,
+                                modifier = Modifier.weight(1f).height(24.dp)
+                            )
+                        }
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Radius ${brushSizeMeters.toInt()}m", color = GodotHudColors.TextPrimary, fontSize = 10.sp, modifier = Modifier.width(66.dp))
+                            Slider(
+                                value = brushSizeMeters,
+                                onValueChange = onBrushSizeChange,
+                                valueRange = 5f..120f,
+                                modifier = Modifier.weight(1f).height(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                MapToolMode.MARKER_PIN -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BrMarkerType.entries.forEach { marker ->
+                            val cnt = propsList.count { it.assetId == marker.assetId }
+                            val badgeColor = Color(marker.colorHex)
+                            FilterChip(
+                                selected = activeMarkerType == marker,
+                                onClick = { onSelectMarkerType(marker) },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(badgeColor)
+                                    )
+                                },
+                                label = { Text("${marker.label} ($cnt)", fontSize = 10.sp) },
+                                modifier = Modifier.height(28.dp)
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onDropMarkerCenter,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text("Drop @ Center", fontSize = 10.sp, color = GodotHudColors.CyanGlow)
+                        }
+                    }
+                    Text(
+                        text = "Battle Royale Pins: Tap terrain to place ${activeMarkerType.label}. Exact world X/Y/Z saved in JSON \"markers\".",
+                        color = GodotHudColors.TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
+
                 MapToolMode.PLACE, MapToolMode.SELECT, MapToolMode.MOVE, MapToolMode.ROTATE, MapToolMode.SCALE -> {
                     val allPaletteItems = buildList {
-                        add("house" to "House")
-                        add("tree" to "Tree")
-                        add("grass" to "Grass")
-                        add("rock" to "Rock")
-                        add("character" to "Character (Anim)")
-                        customAssets.forEach { add(it.assetId to it.displayName) }
+                        add(AssetPaletteItem("house", "House", isBuiltIn = true))
+                        add(AssetPaletteItem("tree", "Pine Tree", isBuiltIn = true))
+                        add(AssetPaletteItem("grass", "Grass Tuft", isBuiltIn = true))
+                        add(AssetPaletteItem("rock", "Boulder", isBuiltIn = true))
+                        add(AssetPaletteItem("character", "Character (Anim)", isBuiltIn = true))
+                        customAssets.forEach { add(AssetPaletteItem(it.assetId, it.displayName, isBuiltIn = false)) }
+                    }
+                    val filteredPalette = when (assetFilterTab) {
+                        AssetLibraryFilter.ALL -> allPaletteItems
+                        AssetLibraryFilter.FAVORITES -> allPaletteItems.filter { favoriteAssetIds.contains(it.assetId) }
+                        AssetLibraryFilter.BUILTIN -> allPaletteItems.filter { it.isBuiltIn }
+                        AssetLibraryFilter.CUSTOM -> allPaletteItems.filter { !it.isBuiltIn }
                     }
                     Row(
                         modifier = Modifier
@@ -1887,6 +2113,17 @@ private fun BottomGlassToolBar(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        AssetLibraryFilter.entries.forEach { tab ->
+                            val title = if (tab == AssetLibraryFilter.FAVORITES) {
+                                "★ Fav (${allPaletteItems.count { favoriteAssetIds.contains(it.assetId) }})"
+                            } else tab.label
+                            FilterChip(
+                                selected = assetFilterTab == tab,
+                                onClick = { onSelectAssetFilter(tab) },
+                                label = { Text(title, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
                         FilterChip(
                             selected = randomRotScaleOnPlace,
                             onClick = onToggleRandomRotScale,
@@ -1939,21 +2176,39 @@ private fun BottomGlassToolBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilledTonalButton(
-                            onClick = onPickGltf,
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                            modifier = Modifier.height(28.dp)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .width(70.dp)
+                                .height(68.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(GodotHudColors.CharcoalElevated)
+                                .border(1.dp, GodotHudColors.BorderGlow, RoundedCornerShape(8.dp))
+                                .clickable(onClick = onPickGltf)
+                                .padding(4.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("Import .GLB/.GLTF", fontSize = 10.sp)
+                            Icon(Icons.Default.Add, contentDescription = null, tint = GodotHudColors.CyanGlow, modifier = Modifier.size(20.dp))
+                            Text("Import", color = GodotHudColors.CyanGlow, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(".GLB/.GLTF", color = GodotHudColors.TextMuted, fontSize = 8.sp)
                         }
-                        allPaletteItems.forEach { (id, title) ->
-                            FilterChip(
-                                selected = activePlacementAsset == id && toolMode == MapToolMode.PLACE,
-                                onClick = { onSelectPlacementAsset(id) },
-                                label = { Text(title, fontSize = 10.sp) },
-                                modifier = Modifier.height(28.dp)
+                        if (filteredPalette.isEmpty()) {
+                            Text(
+                                text = if (assetFilterTab == AssetLibraryFilter.FAVORITES) {
+                                    "Tap ★ on any asset card to add Favorites"
+                                } else "No custom .GLB models imported yet",
+                                color = GodotHudColors.TextMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
+                        filteredPalette.forEach { item ->
+                            AssetThumbnailCard(
+                                item = item,
+                                selected = activePlacementAsset == item.assetId && toolMode == MapToolMode.PLACE,
+                                isFavorite = favoriteAssetIds.contains(item.assetId),
+                                onClick = { onSelectPlacementAsset(item.assetId) },
+                                onToggleFavorite = { onToggleFavoriteAsset(item.assetId) }
                             )
                         }
                     }
@@ -1990,6 +2245,87 @@ private fun BottomGlassToolBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AssetThumbnailCard(
+    item: AssetPaletteItem,
+    selected: Boolean,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = item.assetId) {
+        value = withContext(Dispatchers.Default) {
+            AssetThumbnailGenerator.getOrCreateThumbnail(item.assetId)
+        }
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(74.dp)
+            .height(68.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) GodotHudColors.CyanGlow.copy(alpha = 0.18f) else GodotHudColors.CharcoalSurface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) GodotHudColors.CyanGlow else GodotHudColors.BorderSubtle,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF141820))
+        ) {
+            val bmp = thumb
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = item.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = item.displayName.take(2).uppercase(),
+                    color = GodotHudColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xAA0D1015))
+                    .clickable(onClick = onToggleFavorite)
+            ) {
+                Text(
+                    text = if (isFavorite) "★" else "☆",
+                    color = if (isFavorite) GodotHudColors.WarningAmber else GodotHudColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = item.displayName,
+            color = if (selected) GodotHudColors.CyanGlow else GodotHudColors.TextPrimary,
+            fontSize = 9.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

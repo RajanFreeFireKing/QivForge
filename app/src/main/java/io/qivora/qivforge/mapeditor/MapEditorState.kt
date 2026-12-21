@@ -32,9 +32,40 @@ enum class MapToolMode(val nativeId: Int, val label: String) {
     SCALE(7, "Scale"),
     STAMP(8, "Stamp"),
     ROAD_SPLINE(9, "Road"),
+    SCATTER(10, "Scatter"),
+    MARKER_PIN(11, "Markers"),
     RULER(12, "Ruler"),
     WALK(13, "Play")
 }
+
+enum class AssetLibraryFilter(val label: String) {
+    ALL("All"),
+    FAVORITES("Favorites"),
+    BUILTIN("Built-In"),
+    CUSTOM("Custom .GLB")
+}
+
+enum class ScatterBiomeMode(val label: String, val assetIds: List<String>) {
+    GRASS_ONLY("Grass", listOf("grass")),
+    TREES_ONLY("Trees", listOf("tree")),
+    GRASS_AND_TREES("Grass + Trees", listOf("grass", "tree")),
+    ROCKS("Rocks", listOf("rock")),
+    FULL_NATURE("Mixed Biome", listOf("grass", "grass", "tree", "rock"))
+}
+
+enum class BrMarkerType(val assetId: String, val label: String, val colorHex: Long) {
+    PLAYER_SPAWN("marker_player", "Player_Spawn", 0xFF22D3EE),
+    LOOT_SPOT("marker_loot", "Loot_Spot", 0xFFFBBF24),
+    VEHICLE_SPAWN("marker_vehicle", "Vehicle_Spawn", 0xFF38BDF8),
+    SAFE_ZONE("marker_zone", "Safe_Zone", 0xFFF472B6)
+}
+
+data class AssetPaletteItem(
+    val assetId: String,
+    val displayName: String,
+    val isBuiltIn: Boolean,
+    val isMarker: Boolean = false
+)
 
 enum class BrushShapeMode(val nativeId: Int, val label: String) {
     SOFT_CIRCLE(0, "Soft Circle"),

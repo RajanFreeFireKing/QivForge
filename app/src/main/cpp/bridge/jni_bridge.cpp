@@ -1324,4 +1324,58 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetWaterSettings(
         enabled == JNI_TRUE, waterLevelMeters);
 }
 
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetScatterSettings(
+    JNIEnv* env, jobject, jobjectArray assetIds, jfloat density,
+    jboolean randomScale, jboolean randomRot, jfloat minScale, jfloat maxScale) {
+    std::vector<std::string> ids;
+    if (assetIds) {
+        jsize n = env->GetArrayLength(assetIds);
+        for (jsize i = 0; i < n; ++i) {
+            auto jstr = static_cast<jstring>(env->GetObjectArrayElement(assetIds, i));
+            if (jstr) {
+                ids.push_back(JStringToStd(env, jstr));
+                env->DeleteLocalRef(jstr);
+            }
+        }
+    }
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetScatterSettings(
+        ids, density, randomScale == JNI_TRUE, randomRot == JNI_TRUE, minScale, maxScale);
+}
+
+JNIEXPORT jint JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapApplyScatterAt(
+    JNIEnv*, jobject, jfloat worldX, jfloat worldZ, jboolean atCameraTarget) {
+    auto& rt = qivforge::mapeditor::MapEditorRuntime::Instance();
+    float tx = worldX, tz = worldZ;
+    if (atCameraTarget == JNI_TRUE) {
+        float cam[6];
+        rt.GetCameraState(cam);
+        tx = cam[0];
+        tz = cam[2];
+    }
+    return rt.ApplyScatterAt(tx, tz, true);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetActiveMarkerAsset(
+    JNIEnv* env, jobject, jstring assetId) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetActiveMarkerAsset(
+        JStringToStd(env, assetId));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetModelPreviewTriangles(
+    JNIEnv* env, jobject, jstring assetId, jint maxTris) {
+    std::vector<float> tris;
+    if (!qivforge::mapeditor::MapEditorRuntime::Instance().GetModelPreviewTriangles(
+            JStringToStd(env, assetId), maxTris, tris) || tris.empty()) {
+        return nullptr;
+    }
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(tris.size()));
+    if (!out) return nullptr;
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(tris.size()), tris.data());
+    return out;
+}
+
 } // extern "C"

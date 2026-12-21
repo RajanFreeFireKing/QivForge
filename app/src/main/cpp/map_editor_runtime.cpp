@@ -1942,6 +1942,7 @@ void MapEditorRuntime::SetCameraState(const float params[6]) {
 void MapEditorRuntime::OnTouchDown(float normX, float normY) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_isSculptDragging = false;
+    m_isScatterDragging = false;
     m_isPropTransformDragging = false;
     m_activeGizmoAxis = 0;
 
@@ -1954,6 +1955,20 @@ void MapEditorRuntime::OnTouchDown(float normX, float normY) {
             m_terrain.BeginStroke();
             m_terrain.ApplyBrush(hx, hz, m_brush, 0.016f);
             m_isSculptDragging = true;
+        }
+    } else if (m_toolMode == EditorToolMode::SCATTER && m_perf.cameraLockDuringPaint) {
+        float ro[3], rd[3], hx, hy, hz;
+        if (ScreenToWorldRayLocked(normX, normY, ro, rd) &&
+            m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            m_brushPreviewPos[0] = hx; m_brushPreviewPos[1] = hy; m_brushPreviewPos[2] = hz;
+            m_dragStartProps = m_props;
+            m_dragStartSelectedId = m_selectedPropId;
+            m_dragStartSelectedIds = m_selectedIds;
+            m_isScatterDragging = true;
+            m_lastScatterPos[0] = hx;
+            m_lastScatterPos[1] = hz;
+            ApplyScatterAt(hx, hz, false);
         }
     } else if (m_toolMode == EditorToolMode::PROPS_MOVE ||
                m_toolMode == EditorToolMode::PROPS_ROTATE ||
@@ -2001,6 +2016,32 @@ void MapEditorRuntime::OnTouchMove(float normX, float normY, float deltaNormX, f
                 m_isSculptDragging = true;
             }
             m_terrain.ApplyBrush(hx, hz, m_brush, std::clamp(deltaTime, 0.008f, 0.05f));
+        }
+        return;
+    }
+
+    if (m_toolMode == EditorToolMode::SCATTER && m_perf.cameraLockDuringPaint) {
+        float ro[3], rd[3], hx, hy, hz;
+        if (ScreenToWorldRayLocked(normX, normY, ro, rd) &&
+            m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            m_brushPreviewPos[0] = hx; m_brushPreviewPos[1] = hy; m_brushPreviewPos[2] = hz;
+            if (!m_isScatterDragging) {
+                m_dragStartProps = m_props;
+                m_dragStartSelectedId = m_selectedPropId;
+                m_dragStartSelectedIds = m_selectedIds;
+                m_isScatterDragging = true;
+                m_lastScatterPos[0] = -1e6f;
+                m_lastScatterPos[1] = -1e6f;
+            }
+            float stepDist = std::max(2.0f, m_brush.radiusMeters * 0.28f);
+            float dx = hx - m_lastScatterPos[0];
+            float dz = hz - m_lastScatterPos[1];
+            if ((dx * dx + dz * dz) >= (stepDist * stepDist)) {
+                m_lastScatterPos[0] = hx;
+                m_lastScatterPos[1] = hz;
+                ApplyScatterAt(hx, hz, false);
+            }
         }
         return;
     }
@@ -2110,6 +2151,15 @@ void MapEditorRuntime::OnTouchUp() {
         if (m_terrain.EndStroke() != nullptr) PushTerrainUndoRecordLocked();
         m_isSculptDragging = false;
     }
+    if (m_isScatterDragging) {
+        if (m_props.size() != m_dragStartProps.size()) {
+            RecordPropUndoLocked(std::move(m_dragStartProps), m_dragStartSelectedId,
+                                 std::move(m_dragStartSelectedIds));
+        }
+        m_dragStartProps.clear();
+        m_dragStartSelectedIds.clear();
+        m_isScatterDragging = false;
+    }
     if (m_isPropTransformDragging) {
         m_activeGizmoAxis = 0;
         RecordPropUndoLocked(std::move(m_dragStartProps), m_dragStartSelectedId,
@@ -2127,6 +2177,24 @@ void MapEditorRuntime::OnTouchTap(float normX, float normY) {
         float hx, hy, hz;
         if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
             PlacePropAt(m_activePlacementAsset, SnapValueIfEnabled(hx), SnapValueIfEnabled(hz));
+        }
+        return;
+    }
+
+    if (m_toolMode == EditorToolMode::SCATTER) {
+        float hx, hy, hz;
+        if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            m_brushPreviewPos[0] = hx; m_brushPreviewPos[1] = hy; m_brushPreviewPos[2] = hz;
+            ApplyScatterAt(hx, hz, true);
+        }
+        return;
+    }
+
+    if (m_toolMode == EditorToolMode::MARKER_PIN) {
+        float hx, hy, hz;
+        if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            PlacePropAt(m_activeMarkerAsset, SnapValueIfEnabled(hx), SnapValueIfEnabled(hz));
         }
         return;
     }
@@ -2323,7 +2391,11 @@ bool MapEditorRuntime::RegisterPresetAssets() {
         {"tree", "Pine Tree"},
         {"grass", "Grass Tuft"},
         {"rock", "Boulder"},
-        {"character", "Character (Anim)"}
+        {"character", "Character (Anim)"},
+        {"marker_player", "Player_Spawn"},
+        {"marker_loot", "Loot_Spot"},
+        {"marker_vehicle", "Vehicle_Spawn"},
+        {"marker_zone", "Safe_Zone"}
     };
     for (const auto& p : presets) {
         if (m_models.find(p.id) != m_models.end()) continue;
@@ -3069,6 +3141,9 @@ uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, floa
         return (placed > 0) ? m_selectedPropId : 0;
     }
 
+    const size_t maxProps = m_perf.lowRamSafeMode ? 1200 : 3500;
+    if (m_props.size() >= maxProps) return 0;
+
     auto it = m_models.find(assetId);
     if (it == m_models.end()) return 0;
 
@@ -3076,19 +3151,26 @@ uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, floa
     uint32_t beforeSel = m_selectedPropId;
     auto beforeSelIds = m_selectedIds;
 
+    const bool isMarker = (assetId.rfind("marker_", 0) == 0);
     PropInstance inst;
     inst.id = m_nextPropId++;
     inst.assetId = assetId;
     inst.name = it->second.displayName + "_" + std::to_string(inst.id);
     inst.category = InferCategoryForAsset(assetId);
 
-    float defaultScale = (assetId == "grass" || assetId == "tree" || assetId == "house" || assetId == "rock" || assetId == "character") ? 2.0f : 1.0f;
+    float defaultScale = 1.0f;
+    if (isMarker) {
+        defaultScale = 1.8f;
+    } else if (assetId == "grass" || assetId == "tree" || assetId == "house" ||
+               assetId == "rock" || assetId == "character") {
+        defaultScale = 2.0f;
+    }
     if (assetId.rfind("custom_", 0) == 0 && it->second.model.boundingRadius > 0.01f) {
         if (it->second.model.boundingRadius > 60.0f) defaultScale = 12.0f / it->second.model.boundingRadius;
         else if (it->second.model.boundingRadius < 0.3f) defaultScale = 3.0f / it->second.model.boundingRadius;
     }
 
-    if (m_randomRotScaleOnPlace) {
+    if (!isMarker && m_randomRotScaleOnPlace) {
         inst.rot[1] = NextRand01Locked() * 360.0f;
         defaultScale *= (0.78f + NextRand01Locked() * 0.54f);
     }
@@ -3102,7 +3184,7 @@ uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, floa
     inst.activeAnimIndex = 0;
     inst.animPlaying = !it->second.model.animations.empty();
 
-    if (m_autoAlignToSlope) {
+    if (!isMarker && m_autoAlignToSlope) {
         AlignPropToTerrainNormalLocked(inst);
     }
 
@@ -3653,6 +3735,216 @@ bool MapEditorRuntime::ExportTerrainObj(const std::string& path, int32_t lodStep
 bool MapEditorRuntime::ExportTerrainGlb(const std::string& path, int32_t lodStep, bool includeVertexColors) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_terrain.ExportTerrainGlb(path, lodStep, includeVertexColors);
+}
+
+void MapEditorRuntime::SetScatterSettings(const std::vector<std::string>& assetIds, float density,
+                                          bool randomScale, bool randomRot,
+                                          float minScale, float maxScale) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<std::string> valid;
+    for (const auto& id : assetIds) {
+        if (m_models.find(id) != m_models.end()) valid.push_back(id);
+    }
+    if (valid.empty()) valid.push_back("grass");
+    m_scatterAssets = std::move(valid);
+    m_scatterDensity = std::clamp(density, 0.05f, 1.0f);
+    m_scatterRandomScale = randomScale;
+    m_scatterRandomRot = randomRot;
+    m_scatterMinScale = std::clamp(minScale, 0.25f, 5.0f);
+    m_scatterMaxScale = std::clamp(std::max(m_scatterMinScale + 0.05f, maxScale), 0.35f, 6.0f);
+}
+
+int32_t MapEditorRuntime::ApplyScatterAt(float worldX, float worldZ, bool pushUndoSnapshot) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_scatterAssets.empty()) return 0;
+
+    const size_t maxProps = m_perf.lowRamSafeMode ? 1200 : 3500;
+    if (m_props.size() >= maxProps) return 0;
+
+    float ws = m_terrain.GetWorldSizeMeters();
+    float radius = std::clamp(m_brush.radiusMeters, 3.0f, 250.0f);
+    int32_t targetCount = std::clamp(
+        static_cast<int32_t>(std::round(m_scatterDensity * std::sqrt(radius) * 1.45f)),
+        1, 14
+    );
+    float minSpacing = std::max(1.8f, radius * (0.42f - 0.30f * m_scatterDensity));
+    float minSpSq = minSpacing * minSpacing;
+
+    std::vector<PropInstance> beforeProps;
+    uint32_t beforeSel = m_selectedPropId;
+    std::vector<uint32_t> beforeSelIds;
+    if (pushUndoSnapshot) {
+        beforeProps = m_props;
+        beforeSelIds = m_selectedIds;
+    }
+
+    int32_t placed = 0;
+    const int32_t maxAttempts = targetCount * 3;
+    for (int32_t attempt = 0; attempt < maxAttempts && placed < targetCount; ++attempt) {
+        if (m_props.size() >= maxProps) break;
+
+        float angle = NextRand01Locked() * 2.0f * kPi;
+        float dist = std::sqrt(NextRand01Locked()) * radius;
+        float px = std::clamp(worldX + std::cos(angle) * dist, 1.0f, ws - 1.0f);
+        float pz = std::clamp(worldZ + std::sin(angle) * dist, 1.0f, ws - 1.0f);
+
+        bool tooClose = false;
+        for (const auto& existing : m_props) {
+            float ex = existing.pos[0] - px;
+            float ez = existing.pos[2] - pz;
+            if ((ex * ex + ez * ez) < minSpSq) {
+                tooClose = true;
+                break;
+            }
+        }
+        if (tooClose) continue;
+
+        size_t pickIdx = static_cast<size_t>(NextRand01Locked() * m_scatterAssets.size()) % m_scatterAssets.size();
+        const std::string& assetId = m_scatterAssets[pickIdx];
+        auto it = m_models.find(assetId);
+        if (it == m_models.end()) continue;
+
+        float baseScale = (assetId == "grass" || assetId == "tree" || assetId == "rock") ? 2.0f : 1.0f;
+        if (assetId.rfind("custom_", 0) == 0 && it->second.model.boundingRadius > 0.01f) {
+            if (it->second.model.boundingRadius > 60.0f) baseScale = 10.0f / it->second.model.boundingRadius;
+            else if (it->second.model.boundingRadius < 0.3f) baseScale = 2.5f / it->second.model.boundingRadius;
+        }
+        float sc = baseScale;
+        if (m_scatterRandomScale) {
+            sc *= (m_scatterMinScale + NextRand01Locked() * (m_scatterMaxScale - m_scatterMinScale));
+        }
+
+        PropInstance inst;
+        inst.id = m_nextPropId++;
+        inst.assetId = assetId;
+        inst.name = it->second.displayName + "_" + std::to_string(inst.id);
+        inst.category = InferCategoryForAsset(assetId);
+        float groundY = m_terrain.GetHeightAt(px, pz);
+        float minY = it->second.model.minBounds[1];
+        inst.pos[0] = px;
+        inst.pos[1] = groundY - (minY < 0.0f ? minY * sc : 0.0f);
+        inst.pos[2] = pz;
+        inst.rot[1] = m_scatterRandomRot ? (NextRand01Locked() * 360.0f) : 0.0f;
+        inst.scale[0] = inst.scale[1] = inst.scale[2] = sc;
+        if (m_autoAlignToSlope) {
+            AlignPropToTerrainNormalLocked(inst);
+        }
+
+        m_props.push_back(inst);
+        placed++;
+    }
+
+    if (pushUndoSnapshot && placed > 0) {
+        RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeSelIds));
+    }
+    return placed;
+}
+
+void MapEditorRuntime::SetActiveMarkerAsset(const std::string& assetId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_models.find(assetId) != m_models.end()) {
+        m_activeMarkerAsset = assetId;
+    }
+}
+
+bool MapEditorRuntime::GetModelPreviewTriangles(const std::string& assetId, int32_t maxTris,
+                                                std::vector<float>& outTriData) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    outTriData.clear();
+    auto it = m_models.find(assetId);
+    if (it == m_models.end()) return false;
+
+    const auto& model = it->second.model;
+    if (!model.valid || model.meshes.empty()) return false;
+
+    int32_t limit = std::clamp(maxTris, 16, 160);
+    uint32_t totalTris = 0;
+    for (const auto& mesh : model.meshes) {
+        totalTris += static_cast<uint32_t>(mesh.indices.size() / 3);
+    }
+    if (totalTris == 0) return false;
+
+    std::vector<std::array<float, 16>> nodeWorldMats;
+    if (!model.nodes.empty()) {
+        model.EvaluateNodeTransforms(-1, 0.0f, nodeWorldMats);
+    }
+
+    float cx = 0.5f * (model.minBounds[0] + model.maxBounds[0]);
+    float cy = 0.5f * (model.minBounds[1] + model.maxBounds[1]);
+    float cz = 0.5f * (model.minBounds[2] + model.maxBounds[2]);
+    float ex = std::max(0.01f, model.maxBounds[0] - model.minBounds[0]);
+    float ey = std::max(0.01f, model.maxBounds[1] - model.minBounds[1]);
+    float ez = std::max(0.01f, model.maxBounds[2] - model.minBounds[2]);
+    float invHalfExtent = 2.0f / std::max({ex, ey, ez});
+
+    auto xformPt = [](const std::array<float, 16>& m, const float p[3], float out[3]) {
+        out[0] = m[0] * p[0] + m[4] * p[1] + m[8]  * p[2] + m[12];
+        out[1] = m[1] * p[0] + m[5] * p[1] + m[9]  * p[2] + m[13];
+        out[2] = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
+    };
+
+    const uint32_t stride = std::max<uint32_t>(1, totalTris / static_cast<uint32_t>(limit));
+    outTriData.reserve(static_cast<size_t>(limit) * 12);
+
+    uint32_t globalTriIdx = 0;
+    for (const auto& mesh : model.meshes) {
+        std::array<float, 16> nm = IdentityMat4();
+        if (mesh.nodeIndex >= 0 && static_cast<size_t>(mesh.nodeIndex) < nodeWorldMats.size()) {
+            nm = nodeWorldMats[static_cast<size_t>(mesh.nodeIndex)];
+        }
+        const bool hasVCol = (mesh.colors.size() == mesh.vertices.size());
+        const size_t triCount = mesh.indices.size() / 3;
+        for (size_t t = 0; t < triCount; ++t, ++globalTriIdx) {
+            if ((globalTriIdx % stride) != 0) continue;
+            if (static_cast<int32_t>(outTriData.size() / 12) >= limit) break;
+
+            uint32_t i0 = mesh.indices[t * 3 + 0];
+            uint32_t i1 = mesh.indices[t * 3 + 1];
+            uint32_t i2 = mesh.indices[t * 3 + 2];
+            if (i0 >= mesh.vertices.size() || i1 >= mesh.vertices.size() || i2 >= mesh.vertices.size()) {
+                continue;
+            }
+
+            float p0[3], p1[3], p2[3];
+            xformPt(nm, mesh.vertices[i0].position, p0);
+            xformPt(nm, mesh.vertices[i1].position, p1);
+            xformPt(nm, mesh.vertices[i2].position, p2);
+
+            float ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+            float vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+            float nx = uy * vz - uz * vy;
+            float ny = uz * vx - ux * vz;
+            float nz = ux * vy - uy * vx;
+            float nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
+            else { nx = 0.0f; ny = 1.0f; nz = 0.0f; }
+
+            float keyDot = std::max(0.0f, nx * 0.50f + ny * 0.78f + nz * 0.38f);
+            float shade = 0.38f + 0.62f * keyDot;
+
+            float baseR = mesh.material.baseColorFactor[0];
+            float baseG = mesh.material.baseColorFactor[1];
+            float baseB = mesh.material.baseColorFactor[2];
+            if (hasVCol) {
+                baseR = (mesh.colors[i0][0] + mesh.colors[i1][0] + mesh.colors[i2][0]) / 3.0f;
+                baseG = (mesh.colors[i0][1] + mesh.colors[i1][1] + mesh.colors[i2][1]) / 3.0f;
+                baseB = (mesh.colors[i0][2] + mesh.colors[i1][2] + mesh.colors[i2][2]) / 3.0f;
+            }
+
+            auto emitPt = [&](const float p[3]) {
+                outTriData.push_back((p[0] - cx) * invHalfExtent);
+                outTriData.push_back((p[1] - cy) * invHalfExtent);
+                outTriData.push_back((p[2] - cz) * invHalfExtent);
+            };
+            emitPt(p0);
+            emitPt(p1);
+            emitPt(p2);
+            outTriData.push_back(std::clamp(baseR * shade, 0.0f, 1.0f));
+            outTriData.push_back(std::clamp(baseG * shade, 0.0f, 1.0f));
+            outTriData.push_back(std::clamp(baseB * shade, 0.0f, 1.0f));
+        }
+    }
+    return !outTriData.empty();
 }
 
 } // namespace qivforge::mapeditor
