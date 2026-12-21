@@ -3922,9 +3922,9 @@ bool MapEditorRuntime::GetModelPreviewTriangles(const std::string& assetId, int3
             float keyDot = std::max(0.0f, nx * 0.50f + ny * 0.78f + nz * 0.38f);
             float shade = 0.38f + 0.62f * keyDot;
 
-            float baseR = mesh.material.baseColorFactor[0];
-            float baseG = mesh.material.baseColorFactor[1];
-            float baseB = mesh.material.baseColorFactor[2];
+            float baseR = mesh.material.baseColor[0];
+            float baseG = mesh.material.baseColor[1];
+            float baseB = mesh.material.baseColor[2];
             if (hasVCol) {
                 baseR = (mesh.colors[i0][0] + mesh.colors[i1][0] + mesh.colors[i2][0]) / 3.0f;
                 baseG = (mesh.colors[i0][1] + mesh.colors[i1][1] + mesh.colors[i2][1]) / 3.0f;
