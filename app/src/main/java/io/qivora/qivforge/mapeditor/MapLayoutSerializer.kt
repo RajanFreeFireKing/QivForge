@@ -48,7 +48,9 @@ data class LoadedMapState(
     val maxHeight: Float,
     val lowPolyPreview: Boolean,
     val lowRamSafeMode: Boolean,
-    val customModels: List<CustomModelEntry>
+    val customModels: List<CustomModelEntry>,
+    val waterEnabled: Boolean = true,
+    val waterLevelMeters: Float = 2.0f
 )
 
 data class MapPrefabUiItem(
@@ -79,7 +81,9 @@ object MapLayoutSerializer {
         lowPolyPreview: Boolean,
         lowRamSafeMode: Boolean,
         cameraLock: Boolean,
-        customModels: List<CustomModelEntry>
+        customModels: List<CustomModelEntry>,
+        waterEnabled: Boolean = true,
+        waterLevelMeters: Float = 2.0f
     ): Boolean {
         return try {
             if (!workspaceDir.exists()) workspaceDir.mkdirs()
@@ -89,7 +93,9 @@ object MapLayoutSerializer {
                 cameraLock = cameraLock,
                 customModels = customModels,
                 gridRes = if (lowRamSafeMode) 129 else 257,
-                splatRes = if (lowRamSafeMode) 128 else 256
+                splatRes = if (lowRamSafeMode) 128 else 256,
+                waterEnabled = waterEnabled,
+                waterLevelMeters = waterLevelMeters
             )
             val json = jsonRes.getOrNull() ?: return false
             val tmpFile = File(workspaceDir, AUTOSAVE_TMP)
@@ -118,7 +124,9 @@ object MapLayoutSerializer {
         cameraLock: Boolean,
         customModels: List<CustomModelEntry>,
         gridRes: Int = 257,
-        splatRes: Int = 256
+        splatRes: Int = 256,
+        waterEnabled: Boolean = true,
+        waterLevelMeters: Float = 2.0f
     ): Result<String> {
         return try {
             val heights = ShortArray(gridRes * gridRes)
@@ -174,6 +182,14 @@ object MapLayoutSerializer {
 
             val prefabsJsonStr = NativeBridge.mapGetPrefabsJson()
             root.put("prefabs", JSONArray(prefabsJsonStr))
+
+            val roadsJsonStr = NativeBridge.mapGetRoadsJson()
+            root.put("roads", JSONArray(roadsJsonStr))
+
+            val waterObj = JSONObject()
+            waterObj.put("enabled", waterEnabled)
+            waterObj.put("levelMeters", waterLevelMeters.toDouble())
+            root.put("water", waterObj)
 
             Result.success(root.toString(2))
         } catch (t: Throwable) {
@@ -310,6 +326,30 @@ object MapLayoutSerializer {
                 }
             }
 
+            // Restore road splines
+            val roadsArr = root.optJSONArray("roads")
+            if (roadsArr != null) {
+                NativeBridge.mapClearRoads()
+                for (i in 0 until roadsArr.length()) {
+                    val rObj = roadsArr.getJSONObject(i)
+                    val ptsArr = rObj.optJSONArray("points") ?: continue
+                    val ptsFloats = FloatArray(ptsArr.length()) { idx -> ptsArr.optDouble(idx, 0.0).toFloat() }
+                    NativeBridge.mapAddRestoredRoad(
+                        id = rObj.optInt("id", i + 1),
+                        name = rObj.optString("name", "Road_${i + 1}"),
+                        widthMeters = rObj.optDouble("width", 10.0).toFloat(),
+                        autoFlatten = rObj.optBoolean("autoFlatten", true),
+                        ptsXYZ = ptsFloats
+                    )
+                }
+            }
+
+            // Restore water settings
+            val waterObj = root.optJSONObject("water")
+            val wEnabled = waterObj?.optBoolean("enabled", true) ?: true
+            val wLevel = waterObj?.optDouble("levelMeters", 2.0)?.toFloat() ?: 2.0f
+            NativeBridge.mapSetWaterSettings(wEnabled, wLevel)
+
             // Restore camera
             val camArr = root.optJSONArray("camera")
             if (camArr != null && camArr.length() >= 6) {
@@ -328,7 +368,9 @@ object MapLayoutSerializer {
                     maxHeight = maxH,
                     lowPolyPreview = lowPoly,
                     lowRamSafeMode = lowRam,
-                    customModels = restoredModels
+                    customModels = restoredModels,
+                    waterEnabled = wEnabled,
+                    waterLevelMeters = wLevel
                 )
             )
         } catch (t: Throwable) {

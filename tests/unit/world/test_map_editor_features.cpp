@@ -255,6 +255,55 @@ void TestPhase3StampsGaussianAndNoiseBrush() {
     std::cout << "[PASS] TestPhase3StampsGaussianAndNoiseBrush" << std::endl;
 }
 
+void TestPhase4RoadSplineAndCatmullRom() {
+    std::cout << "[RUN] TestPhase4RoadSplineAndCatmullRom..." << std::endl;
+
+    TerrainWorld world;
+    MapTerrainConfig cfg;
+    cfg.worldSizeMeters = 1024.0f;
+    cfg.chunksPerAxis = 8;
+    cfg.chunkResolution = 33;
+    cfg.splatResolution = 32;
+    cfg.minHeight = -20.0f;
+    cfg.maxHeight = 250.0f;
+    world.ConfigureMap(cfg);
+
+    // Import sloping heightfield (20m to 80m along X)
+    std::vector<float> slope(64 * 64);
+    for (int z = 0; z < 64; ++z) {
+        for (int x = 0; x < 64; ++x) {
+            float u = static_cast<float>(x) / 63.0f;
+            slope[z * 64 + x] = (20.0f + 60.0f * u - cfg.minHeight) / (cfg.maxHeight - cfg.minHeight);
+        }
+    }
+    assert(world.ImportHeightmapGrid(slope.data(), 64, 64, cfg.minHeight, cfg.maxHeight, true));
+
+    // Create 3-point curved road held at constant bridge/highway height = 45.0m
+    std::vector<SplinePoint> pts = {
+        {200.0f, 45.0f, 300.0f},
+        {400.0f, 45.0f, 420.0f},
+        {650.0f, 45.0f, 320.0f}
+    };
+    auto dense = TerrainWorld::SampleCatmullRomSpline(pts, 12);
+    assert(dense.size() == 25);
+
+    world.BeginStroke();
+    world.ApplyRoadSplineFlattenAndPaint(pts, 14.0f, true, true);
+    assert(world.EndStroke() != nullptr);
+
+    // Midpoint on road spline should now be leveled close to 45.0m + painted with Road surface
+    float roadH = world.GetHeightAt(400.0f, 420.0f);
+    assert(std::abs(roadH - 45.0f) < 1.5f);
+    assert(world.GetSurfaceTypeAt(400.0f, 420.0f) == SurfaceType::ASPHALT);
+
+    // Undo restores previous sloped terrain height & surface
+    assert(world.Undo());
+    float restoredH = world.GetHeightAt(400.0f, 420.0f);
+    assert(std::abs(restoredH - 45.0f) > 2.0f || world.GetSurfaceTypeAt(400.0f, 420.0f) != SurfaceType::ASPHALT);
+
+    std::cout << "[PASS] TestPhase4RoadSplineAndCatmullRom" << std::endl;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "  MAP EDITOR ENGINE UNIT TESTS          " << std::endl;
@@ -264,6 +313,7 @@ int main() {
     TestSplatPaintingAndRaycast();
     TestExportGlbObjAndReimportWithAnimations();
     TestPhase3StampsGaussianAndNoiseBrush();
+    TestPhase4RoadSplineAndCatmullRom();
 
     std::cout << "ALL MAP EDITOR ENGINE TESTS PASSED!" << std::endl;
     return 0;

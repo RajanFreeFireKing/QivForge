@@ -1239,4 +1239,89 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapHasCustomLayerTexture(
         ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetRoadSettings(
+    JNIEnv*, jobject, jfloat widthMeters, jboolean autoFlatten) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetRoadSettings(
+        widthMeters, autoFlatten == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapStartNewRoad(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().StartNewRoadSpline();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapUndoLastRoadPoint(JNIEnv*, jobject) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().UndoLastRoadPoint()
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapFlattenActiveRoad(JNIEnv*, jobject) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().FlattenTerrainAlongActiveRoad()
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapClearRoads(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().ClearAllRoads();
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetRoadsJson(JNIEnv* env, jobject) {
+    auto roads = qivforge::mapeditor::MapEditorRuntime::Instance().GetRoads();
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(4) << "[";
+    for (size_t i = 0; i < roads.size(); ++i) {
+        const auto& r = roads[i];
+        if (i > 0) ss << ",";
+        ss << "{\"id\":" << r.id
+           << ",\"name\":\"" << EscapeJsonStr(r.name) << "\""
+           << ",\"width\":" << r.widthMeters
+           << ",\"autoFlatten\":" << (r.autoFlatten ? "true" : "false")
+           << ",\"points\":[";
+        for (size_t k = 0; k < r.points.size(); ++k) {
+            if (k > 0) ss << ",";
+            ss << r.points[k].x << "," << r.points[k].y << "," << r.points[k].z;
+        }
+        ss << "]}";
+    }
+    ss << "]";
+    return env->NewStringUTF(ss.str().c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapAddRestoredRoad(
+    JNIEnv* env, jobject, jint id, jstring name, jfloat widthMeters, jboolean autoFlatten, jfloatArray ptsXYZ) {
+    qivforge::mapeditor::RoadSpline road;
+    road.id = static_cast<uint32_t>(std::max(1, id));
+    road.name = JStringToStd(env, name);
+    road.widthMeters = widthMeters;
+    road.autoFlatten = (autoFlatten == JNI_TRUE);
+    if (ptsXYZ) {
+        jsize n = env->GetArrayLength(ptsXYZ);
+        jfloat* ptr = env->GetFloatArrayElements(ptsXYZ, nullptr);
+        if (ptr) {
+            for (jsize i = 0; i + 2 < n; i += 3) {
+                qivforge::terrain::SplinePoint pt;
+                pt.x = ptr[i + 0]; pt.y = ptr[i + 1]; pt.z = ptr[i + 2];
+                road.points.push_back(pt);
+            }
+            env->ReleaseFloatArrayElements(ptsXYZ, ptr, JNI_ABORT);
+        }
+    }
+    auto& rt = qivforge::mapeditor::MapEditorRuntime::Instance();
+    auto list = rt.GetRoads();
+    list.push_back(std::move(road));
+    rt.RestoreRoads(list);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetWaterSettings(
+    JNIEnv*, jobject, jboolean enabled, jfloat waterLevelMeters) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetWaterSettings(
+        enabled == JNI_TRUE, waterLevelMeters);
+}
+
 } // extern "C"

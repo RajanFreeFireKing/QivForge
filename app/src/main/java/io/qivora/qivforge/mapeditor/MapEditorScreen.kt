@@ -138,6 +138,13 @@ fun MapEditorScreen(
     var pendingCustomTexLayer by remember { mutableIntStateOf(0) }
     var customLayerFlags by remember { mutableStateOf(List(4) { false }) }
 
+    // Phase 4 Road Spline & Ocean Water Plane State
+    var roadWidthMeters by remember { mutableFloatStateOf(10.0f) }
+    var roadAutoFlatten by remember { mutableStateOf(true) }
+    var waterEnabled by remember { mutableStateOf(true) }
+    var waterLevelMeters by remember { mutableFloatStateOf(2.0f) }
+    var showWaterBar by remember { mutableStateOf(false) }
+
     // Modals
     var showHeightmapModal by remember { mutableStateOf(false) }
     var showJsonModal by remember { mutableStateOf(false) }
@@ -179,6 +186,8 @@ fun MapEditorScreen(
         NativeBridge.mapSetStampSettings(
             stampPreset.nativeId, stampSizeMeters, stampHeightMeters, stampRotationDeg
         )
+        NativeBridge.mapSetRoadSettings(roadWidthMeters, roadAutoFlatten)
+        NativeBridge.mapSetWaterSettings(waterEnabled, waterLevelMeters)
         NativeBridge.mapSetPlacementOptions(randomRotScaleOnPlace, autoAlignSlope, multiSelectMode)
         NativeBridge.mapSetPerfSettings(
             lowPoly = lowPolyPreview,
@@ -214,7 +223,9 @@ fun MapEditorScreen(
                         cameraLock = cameraLockDuringPaint,
                         customModels = customAssets,
                         gridRes = if (lowRamSafeMode) 97 else 129,
-                        splatRes = if (lowRamSafeMode) 96 else 128
+                        splatRes = if (lowRamSafeMode) 96 else 128,
+                        waterEnabled = waterEnabled,
+                        waterLevelMeters = waterLevelMeters
                     )
                 }
                 val savedJson = snapRes.getOrNull()
@@ -258,6 +269,8 @@ fun MapEditorScreen(
                                 worldSizeMeters = st.worldSizeMeters
                                 minHeightMeters = st.minHeight
                                 maxHeightMeters = st.maxHeight
+                                waterEnabled = st.waterEnabled
+                                waterLevelMeters = st.waterLevelMeters
                             }
                         } else {
                             withContext(Dispatchers.Default) {
@@ -290,6 +303,7 @@ fun MapEditorScreen(
     LaunchedEffect(
         toolMode, sculptBrush, brushSizeMeters, brushStrength, brushFalloff, brushShapeMode,
         selectedSplatLayer, stampPreset, stampSizeMeters, stampHeightMeters, stampRotationDeg,
+        roadWidthMeters, roadAutoFlatten, waterEnabled, waterLevelMeters,
         lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
         visualSettings, isPreviewPlaying, randomRotScaleOnPlace, autoAlignSlope, multiSelectMode
     ) {
@@ -313,7 +327,9 @@ fun MapEditorScreen(
                         lowPolyPreview = lowPolyPreview,
                         lowRamSafeMode = lowRamSafeMode,
                         cameraLock = cameraLockDuringPaint,
-                        customModels = customAssets
+                        customModels = customAssets,
+                        waterEnabled = waterEnabled,
+                        waterLevelMeters = waterLevelMeters
                     )
                 }
                 if (ok) {
@@ -333,7 +349,9 @@ fun MapEditorScreen(
                         lowPolyPreview = lowPolyPreview,
                         lowRamSafeMode = lowRamSafeMode,
                         cameraLock = cameraLockDuringPaint,
-                        customModels = customAssets
+                        customModels = customAssets,
+                        waterEnabled = waterEnabled,
+                        waterLevelMeters = waterLevelMeters
                     )
                 }
             }
@@ -503,7 +521,9 @@ fun MapEditorScreen(
                     cameraLock = cameraLockDuringPaint,
                     customModels = customAssets,
                     gridRes = if (lowRamSafeMode) 129 else 257,
-                    splatRes = if (lowRamSafeMode) 128 else 256
+                    splatRes = if (lowRamSafeMode) 128 else 256,
+                    waterEnabled = waterEnabled,
+                    waterLevelMeters = waterLevelMeters
                 ).mapCatching { json ->
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))
@@ -544,6 +564,8 @@ fun MapEditorScreen(
                 maxHeightMeters = loaded.maxHeight
                 lowPolyPreview = loaded.lowPolyPreview
                 lowRamSafeMode = loaded.lowRamSafeMode
+                waterEnabled = loaded.waterEnabled
+                waterLevelMeters = loaded.waterLevelMeters
                 if (loaded.customModels.isNotEmpty()) {
                     customAssets = (customAssets + loaded.customModels).distinctBy { it.assetId }
                 }
@@ -697,6 +719,7 @@ fun MapEditorScreen(
                 doubleTapFocusEnabled = isPreviewPlaying || (
                     toolMode != MapToolMode.PLACE &&
                         toolMode != MapToolMode.STAMP &&
+                        toolMode != MapToolMode.ROAD_SPLINE &&
                         toolMode != MapToolMode.RULER &&
                         !marqueeBoxMode
                     ),
@@ -1078,6 +1101,11 @@ fun MapEditorScreen(
                         stampSizeMeters = stampSizeMeters,
                         stampHeightMeters = stampHeightMeters,
                         stampRotationDeg = stampRotationDeg,
+                        roadWidthMeters = roadWidthMeters,
+                        roadAutoFlatten = roadAutoFlatten,
+                        waterEnabled = waterEnabled,
+                        waterLevelMeters = waterLevelMeters,
+                        showWaterBar = showWaterBar,
                         activePlacementAsset = activePlacementAsset,
                         customAssets = customAssets,
                         prefabsList = prefabsList,
@@ -1110,6 +1138,29 @@ fun MapEditorScreen(
                                 syncStateFromNative()
                             }
                         },
+                        onRoadWidthChange = { roadWidthMeters = it },
+                        onToggleRoadAutoFlatten = { roadAutoFlatten = !roadAutoFlatten },
+                        onStartNewRoad = { NativeBridge.mapStartNewRoad() },
+                        onUndoRoadPoint = {
+                            if (NativeBridge.mapUndoLastRoadPoint()) {
+                                isDirty = true
+                                syncStateFromNative()
+                            }
+                        },
+                        onFlattenActiveRoad = {
+                            if (NativeBridge.mapFlattenActiveRoad()) {
+                                isDirty = true
+                                syncStateFromNative()
+                                Toast.makeText(context, "Terrain flattened along road spline!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onClearAllRoads = {
+                            NativeBridge.mapClearRoads()
+                            isDirty = true
+                        },
+                        onToggleWaterBar = { showWaterBar = !showWaterBar },
+                        onToggleWaterEnabled = { waterEnabled = !waterEnabled; isDirty = true },
+                        onWaterLevelChange = { waterLevelMeters = it; isDirty = true },
                         onSelectSplatLayer = { selectedSplatLayer = it },
                         onImportLayerTexture = { layerIdx ->
                             pendingCustomTexLayer = layerIdx
@@ -1233,7 +1284,8 @@ fun MapEditorScreen(
                 showJsonModal = false
                 scope.launch(Dispatchers.IO) {
                     val ok = MapLayoutSerializer.saveAutoSave(
-                        workspaceDir, lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint, customAssets
+                        workspaceDir, lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
+                        customAssets, waterEnabled, waterLevelMeters
                     )
                     withContext(Dispatchers.Main) {
                         autoSaveLabel = if (ok) "Auto-saved" else "Save err"
@@ -1257,6 +1309,8 @@ fun MapEditorScreen(
                             maxHeightMeters = loaded.maxHeight
                             lowPolyPreview = loaded.lowPolyPreview
                             lowRamSafeMode = loaded.lowRamSafeMode
+                            waterEnabled = loaded.waterEnabled
+                            waterLevelMeters = loaded.waterLevelMeters
                             if (loaded.customModels.isNotEmpty()) {
                                 customAssets = (customAssets + loaded.customModels).distinctBy { it.assetId }
                             }
@@ -1316,6 +1370,8 @@ fun MapEditorScreen(
                                     minHeightMeters = loaded.minHeight
                                     maxHeightMeters = loaded.maxHeight
                                     lowPolyPreview = loaded.lowPolyPreview
+                                    waterEnabled = loaded.waterEnabled
+                                    waterLevelMeters = loaded.waterLevelMeters
                                     if (loaded.customModels.isNotEmpty()) {
                                         customAssets = (customAssets + loaded.customModels).distinctBy { it.assetId }
                                     }
@@ -1471,6 +1527,20 @@ private fun BottomGlassToolBar(
     onStampHeightChange: (Float) -> Unit,
     onStampRotationChange: (Float) -> Unit,
     onStampAtCenter: () -> Unit,
+    onRoadWidthChange: (Float) -> Unit,
+    onToggleRoadAutoFlatten: () -> Unit,
+    onStartNewRoad: () -> Unit,
+    onUndoRoadPoint: () -> Unit,
+    onFlattenActiveRoad: () -> Unit,
+    onClearAllRoads: () -> Unit,
+    onToggleWaterBar: () -> Unit,
+    onToggleWaterEnabled: () -> Unit,
+    onWaterLevelChange: (Float) -> Unit,
+    roadWidthMeters: Float,
+    roadAutoFlatten: Boolean,
+    waterEnabled: Boolean,
+    waterLevelMeters: Float,
+    showWaterBar: Boolean,
     onSelectSplatLayer: (Int) -> Unit,
     onImportLayerTexture: (Int) -> Unit,
     onResetLayerTexture: (Int) -> Unit,
@@ -1511,6 +1581,7 @@ private fun BottomGlassToolBar(
                     MapToolMode.SCULPT to "Sculpt",
                     MapToolMode.STAMP to "Stamp",
                     MapToolMode.PAINT to "Paint",
+                    MapToolMode.ROAD_SPLINE to "Road",
                     MapToolMode.PLACE to "Assets & Place"
                 ).forEach { (mode, title) ->
                     val active = when (mode) {
@@ -1527,6 +1598,19 @@ private fun BottomGlassToolBar(
                         modifier = Modifier.height(28.dp)
                     )
                 }
+
+                FilterChip(
+                    selected = showWaterBar,
+                    onClick = onToggleWaterBar,
+                    label = {
+                        Text(
+                            text = if (waterEnabled) "Ocean ${waterLevelMeters.toInt()}m" else "Ocean OFF",
+                            fontSize = 10.sp,
+                            color = if (waterEnabled) GodotHudColors.CyanGlow else GodotHudColors.TextMuted
+                        )
+                    },
+                    modifier = Modifier.height(28.dp)
+                )
 
                 Spacer(Modifier.width(4.dp))
                 OutlinedButton(
@@ -1735,6 +1819,58 @@ private fun BottomGlassToolBar(
                     )
                 }
 
+                MapToolMode.ROAD_SPLINE -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = roadAutoFlatten,
+                            onClick = onToggleRoadAutoFlatten,
+                            label = { Text("Auto-Flatten", fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                        OutlinedButton(
+                            onClick = onStartNewRoad,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) { Text("New Road", fontSize = 10.sp, color = GodotHudColors.CyanGlow) }
+                        OutlinedButton(
+                            onClick = onUndoRoadPoint,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) { Text("Undo Pt", fontSize = 10.sp) }
+                        OutlinedButton(
+                            onClick = onFlattenActiveRoad,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) { Text("Bake Flatten", fontSize = 10.sp, color = GodotHudColors.SuccessGreen) }
+                        OutlinedButton(
+                            onClick = onClearAllRoads,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) { Text("Clear", fontSize = 10.sp, color = GodotHudColors.DangerRed) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Tap terrain to add spline points", color = GodotHudColors.TextMuted, fontSize = 10.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Width ${roadWidthMeters.toInt()}m", color = GodotHudColors.CyanGlow, fontSize = 10.sp, modifier = Modifier.width(62.dp))
+                        Slider(
+                            value = roadWidthMeters,
+                            onValueChange = onRoadWidthChange,
+                            valueRange = 4f..28f,
+                            modifier = Modifier.weight(1f).height(24.dp)
+                        )
+                    }
+                }
+
                 MapToolMode.PLACE, MapToolMode.SELECT, MapToolMode.MOVE, MapToolMode.ROTATE, MapToolMode.SCALE -> {
                     val allPaletteItems = buildList {
                         add("house" to "House")
@@ -1821,6 +1957,36 @@ private fun BottomGlassToolBar(
                             )
                         }
                     }
+                }
+            }
+
+            // Expandable Ocean Water Plane & Coastal Level Control Bar
+            if (showWaterBar) {
+                HorizontalDivider(color = GodotHudColors.BorderSubtle)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = waterEnabled,
+                        onClick = onToggleWaterEnabled,
+                        label = { Text(if (waterEnabled) "Ocean ON" else "Ocean OFF", fontSize = 10.sp) },
+                        modifier = Modifier.height(26.dp)
+                    )
+                    Text(
+                        text = "Level ${"%.1f".format(waterLevelMeters)}m",
+                        color = GodotHudColors.CyanGlow,
+                        fontSize = 10.sp,
+                        modifier = Modifier.width(66.dp)
+                    )
+                    Slider(
+                        value = waterLevelMeters,
+                        onValueChange = onWaterLevelChange,
+                        valueRange = -25f..120f,
+                        enabled = waterEnabled,
+                        modifier = Modifier.weight(1f).height(24.dp)
+                    )
                 }
             }
         }

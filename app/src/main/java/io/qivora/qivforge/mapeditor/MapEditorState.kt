@@ -31,6 +31,7 @@ enum class MapToolMode(val nativeId: Int, val label: String) {
     ROTATE(6, "Rotate"),
     SCALE(7, "Scale"),
     STAMP(8, "Stamp"),
+    ROAD_SPLINE(9, "Road"),
     RULER(12, "Ruler"),
     WALK(13, "Play")
 }

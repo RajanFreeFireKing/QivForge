@@ -53,6 +53,12 @@ struct BrushSettings {
     bool autoSampleTarget = false;
 };
 
+struct SplinePoint {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
 struct MapTerrainConfig {
     float worldSizeMeters = 2450.0f;
     int32_t chunksPerAxis = 16;
@@ -146,6 +152,12 @@ public:
     void ApplyTerrainStamp(float worldX, float worldZ, StampShape shape,
                            float radiusMeters, float heightMeters, float rotationDeg);
     void SmoothEntireTerrainGaussian(int32_t passes = 1);
+    static std::vector<SplinePoint> SampleCatmullRomSpline(const std::vector<SplinePoint>& controlPts,
+                                                           int32_t samplesPerSegment = 14);
+    void ApplyRoadSplineFlattenAndPaint(const std::vector<SplinePoint>& controlPts,
+                                        float roadWidthMeters,
+                                        bool flattenTerrain = true,
+                                        bool paintRoadSplat = true);
     std::unique_ptr<TerrainUndoStroke> EndStroke();
 
     // Undo / Redo stack for terrain

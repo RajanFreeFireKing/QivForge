@@ -118,6 +118,33 @@ class MapEditorTest {
     }
 
     @Test
+    fun testPhase4RoadAndWaterHostSafety() {
+        assertEquals(9, MapToolMode.ROAD_SPLINE.nativeId)
+        val sceneJson = MapLayoutSerializer.buildSceneJson(
+            lowPolyPreview = true,
+            lowRamSafeMode = true,
+            cameraLock = true,
+            customModels = emptyList(),
+            waterEnabled = true,
+            waterLevelMeters = 12.5f
+        )
+        assertTrue(sceneJson.isSuccess)
+        val txt = sceneJson.getOrThrow()
+        assertTrue(txt.contains("\"water\""))
+        assertTrue(txt.contains("12.5"))
+        assertTrue(txt.contains("\"roads\""))
+
+        if (!NativeBridge.isNativeLoaded()) {
+            NativeBridge.mapSetRoadSettings(12f, true)
+            NativeBridge.mapStartNewRoad()
+            assertFalse(NativeBridge.mapUndoLastRoadPoint())
+            assertFalse(NativeBridge.mapFlattenActiveRoad())
+            assertEquals("[]", NativeBridge.mapGetRoadsJson())
+            NativeBridge.mapSetWaterSettings(true, 5.0f)
+        }
+    }
+
+    @Test
     fun testNativeBridgeMapEditorHostSafety() {
         if (!NativeBridge.isNativeLoaded()) {
             NativeBridge.mapInitDefault()

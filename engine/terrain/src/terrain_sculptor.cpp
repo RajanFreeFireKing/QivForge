@@ -954,6 +954,190 @@ void TerrainWorld::SmoothEntireTerrainGaussian(int32_t passes) {
     }
 }
 
+std::vector<SplinePoint> TerrainWorld::SampleCatmullRomSpline(const std::vector<SplinePoint>& controlPts,
+                                                              int32_t samplesPerSegment) {
+    if (controlPts.size() < 2) return controlPts;
+    samplesPerSegment = std::clamp(samplesPerSegment, 4, 32);
+
+    std::vector<SplinePoint> out;
+    const size_t n = controlPts.size();
+    out.reserve((n - 1) * static_cast<size_t>(samplesPerSegment) + 1);
+
+    auto catmull = [](float p0, float p1, float p2, float p3, float t) -> float {
+        float t2 = t * t;
+        float t3 = t2 * t;
+        return 0.5f * ((2.0f * p1) +
+                       (-p0 + p2) * t +
+                       (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                       (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+    };
+
+    for (size_t i = 0; i + 1 < n; ++i) {
+        const SplinePoint& p0 = (i == 0) ? controlPts[0] : controlPts[i - 1];
+        const SplinePoint& p1 = controlPts[i];
+        const SplinePoint& p2 = controlPts[i + 1];
+        const SplinePoint& p3 = (i + 2 < n) ? controlPts[i + 2] : controlPts[n - 1];
+
+        for (int32_t s = 0; s < samplesPerSegment; ++s) {
+            float t = static_cast<float>(s) / static_cast<float>(samplesPerSegment);
+            SplinePoint sp;
+            sp.x = catmull(p0.x, p1.x, p2.x, p3.x, t);
+            sp.y = catmull(p0.y, p1.y, p2.y, p3.y, t);
+            sp.z = catmull(p0.z, p1.z, p2.z, p3.z, t);
+            out.push_back(sp);
+        }
+    }
+    out.push_back(controlPts.back());
+    return out;
+}
+
+void TerrainWorld::ApplyRoadSplineFlattenAndPaint(const std::vector<SplinePoint>& controlPts,
+                                                  float roadWidthMeters,
+                                                  bool flattenTerrain,
+                                                  bool paintRoadSplat) {
+    if (controlPts.size() < 2) return;
+    if (!flattenTerrain && !paintRoadSplat) return;
+
+    auto dense = SampleCatmullRomSpline(controlPts, 14);
+    if (dense.size() < 2) return;
+
+    if (!m_inStroke) {
+        BeginStroke();
+    }
+
+    float w = std::clamp(roadWidthMeters, 3.0f, 40.0f);
+    float outerRadius = w * 1.25f;
+
+    float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+    for (const auto& pt : dense) {
+        minX = std::min(minX, pt.x - outerRadius);
+        maxX = std::max(maxX, pt.x + outerRadius);
+        minZ = std::min(minZ, pt.z - outerRadius);
+        maxZ = std::max(maxZ, pt.z + outerRadius);
+    }
+
+    int32_t minCx = static_cast<int32_t>(std::floor(minX / m_activeChunkSize));
+    int32_t maxCx = static_cast<int32_t>(std::floor(maxX / m_activeChunkSize));
+    int32_t minCz = static_cast<int32_t>(std::floor(minZ / m_activeChunkSize));
+    int32_t maxCz = static_cast<int32_t>(std::floor(maxZ / m_activeChunkSize));
+    if (m_isMapConfigured) {
+        minCx = std::max(0, minCx); minCz = std::max(0, minCz);
+        maxCx = std::min(m_mapConfig.chunksPerAxis - 1, maxCx);
+        maxCz = std::min(m_mapConfig.chunksPerAxis - 1, maxCz);
+    }
+
+    for (int32_t cz = minCz; cz <= maxCz; ++cz) {
+        for (int32_t cx = minCx; cx <= maxCx; ++cx) {
+            auto c = GetOrCreateChunk(cx, cz);
+            if (!c) continue;
+            auto key = std::make_pair(cx, cz);
+            if (m_strokeInitialHeights.find(key) == m_strokeInitialHeights.end()) {
+                m_strokeInitialHeights[key] = c->GetHeightmap();
+                m_strokeInitialSplats[key] = c->ExportSplatData();
+            }
+        }
+    }
+
+    auto closestDistAndY = [&](float wx, float wz, float& outY) -> float {
+        float bestDistSq = 1e18f;
+        outY = 0.0f;
+        for (size_t i = 0; i + 1 < dense.size(); ++i) {
+            const auto& a = dense[i];
+            const auto& b = dense[i + 1];
+            float sx = b.x - a.x;
+            float sz = b.z - a.z;
+            float lenSq = sx * sx + sz * sz;
+            float t = (lenSq > 1e-5f)
+                ? std::clamp(((wx - a.x) * sx + (wz - a.z) * sz) / lenSq, 0.0f, 1.0f)
+                : 0.0f;
+            float px = a.x + sx * t;
+            float pz = a.z + sz * t;
+            float dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                outY = a.y + (b.y - a.y) * t;
+            }
+        }
+        return std::sqrt(bestDistSq);
+    };
+
+    if (flattenTerrain) {
+        const int32_t stepPerChunk = m_activeChunkResolution - 1;
+        if (stepPerChunk > 0) {
+            const float spacing = m_activeChunkSize / static_cast<float>(stepPerChunk);
+            int32_t minGx = static_cast<int32_t>(std::floor(minX / spacing));
+            int32_t maxGx = static_cast<int32_t>(std::ceil(maxX / spacing));
+            int32_t minGz = static_cast<int32_t>(std::floor(minZ / spacing));
+            int32_t maxGz = static_cast<int32_t>(std::ceil(maxZ / spacing));
+            if (m_isMapConfigured) {
+                int32_t maxG = m_mapConfig.chunksPerAxis * stepPerChunk;
+                minGx = std::max(0, minGx); minGz = std::max(0, minGz);
+                maxGx = std::min(maxG, maxGx); maxGz = std::min(maxG, maxGz);
+            }
+
+            float innerHalf = w * 0.55f;
+            for (int32_t gz = minGz; gz <= maxGz; ++gz) {
+                float wz = static_cast<float>(gz) * spacing;
+                for (int32_t gx = minGx; gx <= maxGx; ++gx) {
+                    float wx = static_cast<float>(gx) * spacing;
+                    float targetY = 0.0f;
+                    float d = closestDistAndY(wx, wz, targetY);
+                    if (d <= outerRadius) {
+                        float blend = 1.0f;
+                        if (d > innerHalf) {
+                            float t = (d - innerHalf) / std::max(0.01f, outerRadius - innerHalf);
+                            blend = 1.0f - (3.0f * t * t - 2.0f * t * t * t);
+                        }
+                        float curH = SampleGlobalHeightIndex(gx, gz);
+                        SetGlobalHeightIndex(gx, gz, curH + (targetY - curH) * blend);
+                    }
+                }
+            }
+        }
+    }
+
+    if (paintRoadSplat) {
+        int32_t maxLayers = m_isMapConfigured ? 4 : TerrainChunk::MAX_LAYERS;
+        if (maxLayers >= 4) {
+            float paintInner = w * 0.48f;
+            float paintOuter = w * 0.78f;
+            for (int32_t cz = minCz; cz <= maxCz; ++cz) {
+                for (int32_t cx = minCx; cx <= maxCx; ++cx) {
+                    auto chunk = GetChunk(cx, cz);
+                    if (!chunk) continue;
+                    float orgX = static_cast<float>(cx) * m_activeChunkSize;
+                    float orgZ = static_cast<float>(cz) * m_activeChunkSize;
+                    int32_t sRes = chunk->GetSplatResolution();
+                    for (int32_t sz = 0; sz < sRes; ++sz) {
+                        float wz = orgZ + (static_cast<float>(sz) + 0.5f) / sRes * m_activeChunkSize;
+                        for (int32_t sx = 0; sx < sRes; ++sx) {
+                            float wx = orgX + (static_cast<float>(sx) + 0.5f) / sRes * m_activeChunkSize;
+                            float dummyY = 0.0f;
+                            float d = closestDistAndY(wx, wz, dummyY);
+                            if (d <= paintOuter) {
+                                float blend = 1.0f;
+                                if (d > paintInner) {
+                                    float t = (d - paintInner) / std::max(0.01f, paintOuter - paintInner);
+                                    blend = 1.0f - (3.0f * t * t - 2.0f * t * t * t);
+                                }
+                                for (int32_t l = 0; l < maxLayers; ++l) {
+                                    float curW = static_cast<float>(chunk->GetSplatWeight(l, sx, sz));
+                                    float newW = (l == 3)
+                                        ? curW + blend * (255.0f - curW)
+                                        : curW * (1.0f - blend);
+                                    chunk->SetSplatWeight(l, sx, sz, static_cast<uint8_t>(std::clamp(newW, 0.0f, 255.0f)));
+                                }
+                            }
+                        }
+                    }
+                    m_dirtyChunks.insert({cx, cz});
+                }
+            }
+            m_splatDirty = true;
+        }
+    }
+}
+
 std::unique_ptr<TerrainUndoStroke> TerrainWorld::EndStroke() {
     if (!m_inStroke) return nullptr;
     m_inStroke = false;

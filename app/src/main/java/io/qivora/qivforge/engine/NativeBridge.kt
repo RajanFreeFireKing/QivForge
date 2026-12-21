@@ -282,6 +282,36 @@ object NativeBridge {
     fun mapHasCustomLayerTexture(layerIdx: Int): Boolean =
         if (isLoaded) nativeMapHasCustomLayerTexture(layerIdx) else false
 
+    // Phase 4: Road Spline Tool & Ocean Water Plane
+    fun mapSetRoadSettings(widthMeters: Float, autoFlatten: Boolean) {
+        if (isLoaded) nativeMapSetRoadSettings(widthMeters, autoFlatten)
+    }
+
+    fun mapStartNewRoad() {
+        if (isLoaded) nativeMapStartNewRoad()
+    }
+
+    fun mapUndoLastRoadPoint(): Boolean =
+        if (isLoaded) nativeMapUndoLastRoadPoint() else false
+
+    fun mapFlattenActiveRoad(): Boolean =
+        if (isLoaded) nativeMapFlattenActiveRoad() else false
+
+    fun mapClearRoads() {
+        if (isLoaded) nativeMapClearRoads()
+    }
+
+    fun mapGetRoadsJson(): String =
+        if (isLoaded) nativeMapGetRoadsJson() else "[]"
+
+    fun mapAddRestoredRoad(id: Int, name: String, widthMeters: Float, autoFlatten: Boolean, ptsXYZ: FloatArray) {
+        if (isLoaded) nativeMapAddRestoredRoad(id, name, widthMeters, autoFlatten, ptsXYZ)
+    }
+
+    fun mapSetWaterSettings(enabled: Boolean, waterLevelMeters: Float) {
+        if (isLoaded) nativeMapSetWaterSettings(enabled, waterLevelMeters)
+    }
+
     fun mapSetPerfSettings(
         lowPoly: Boolean,
         lowRam: Boolean,
@@ -691,4 +721,12 @@ object NativeBridge {
     private external fun nativeMapSetLayerCustomTextureRgba(layerIdx: Int, width: Int, height: Int, rgba: ByteArray): Boolean
     private external fun nativeMapResetLayerCustomTexture(layerIdx: Int)
     private external fun nativeMapHasCustomLayerTexture(layerIdx: Int): Boolean
+    private external fun nativeMapSetRoadSettings(widthMeters: Float, autoFlatten: Boolean)
+    private external fun nativeMapStartNewRoad()
+    private external fun nativeMapUndoLastRoadPoint(): Boolean
+    private external fun nativeMapFlattenActiveRoad(): Boolean
+    private external fun nativeMapClearRoads()
+    private external fun nativeMapGetRoadsJson(): String
+    private external fun nativeMapAddRestoredRoad(id: Int, name: String, widthMeters: Float, autoFlatten: Boolean, ptsXYZ: FloatArray)
+    private external fun nativeMapSetWaterSettings(enabled: Boolean, waterLevelMeters: Float)
 }

@@ -564,6 +564,102 @@ void main() {
 }
 )";
 
+const char* kRoadVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
+uniform mat4 uViewProj;
+out vec3 vWorldPos;
+out vec2 vUv;
+void main() {
+    vWorldPos = aPos;
+    vUv = aUv;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)";
+
+const char* kRoadFS = R"(#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec2 vUv;
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+uniform float uFogDensity;
+uniform vec3 uFogColor;
+out vec4 FragColor;
+void main() {
+    float grit = fract(sin(dot(floor(vWorldPos.xz * 2.5), vec2(12.9898, 78.233))) * 43758.5453);
+    vec3 col = mix(vec3(0.16, 0.17, 0.20), vec3(0.21, 0.22, 0.25), grit * 0.45);
+    float centerDist = abs(vUv.x - 0.5);
+    float dash = step(0.45, fract(vUv.y * 0.10));
+    if (centerDist < 0.032 && dash > 0.5) {
+        col = vec3(0.92, 0.78, 0.26);
+    } else if (vUv.x < 0.065 || vUv.x > 0.935) {
+        col = vec3(0.76, 0.78, 0.80);
+    }
+    vec3 L = normalize(-uSunDir);
+    float ndotl = max(L.y, 0.25);
+    col *= (0.45 + 0.65 * ndotl);
+    float dist = length(uCamPos - vWorldPos);
+    float fogFactor = clamp((dist - 900.0) / 3400.0 * uFogDensity, 0.0, 0.78);
+    FragColor = vec4(mix(col, uFogColor, fogFactor), 1.0);
+}
+)";
+
+const char* kWaterVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in float aDepth;
+uniform mat4 uViewProj;
+out vec3 vWorldPos;
+out float vDepth;
+void main() {
+    vWorldPos = aPos;
+    vDepth = aDepth;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)";
+
+const char* kWaterFS = R"(#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in float vDepth;
+uniform float uTime;
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+uniform float uFogDensity;
+uniform vec3 uFogColor;
+out vec4 FragColor;
+void main() {
+    if (vDepth < -0.22) discard;
+    float w1 = sin(vWorldPos.x * 0.14 + uTime * 1.9 + cos(vWorldPos.z * 0.11));
+    float w2 = cos(vWorldPos.z * 0.17 - uTime * 1.45 + sin(vWorldPos.x * 0.09));
+    vec3 N = normalize(vec3(w1 * 0.09, 1.0, w2 * 0.09));
+    vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 L = normalize(-uSunDir);
+    vec3 H = normalize(L + V);
+
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    float spec = pow(max(dot(N, H), 0.0), 72.0) * 0.85;
+    float depthT = clamp(vDepth / 14.0, 0.0, 1.0);
+    vec3 shallowCol = vec3(0.08, 0.58, 0.66);
+    vec3 deepCol    = vec3(0.02, 0.17, 0.36);
+    vec3 waterCol   = mix(shallowCol, deepCol, depthT);
+
+    // Subtle sky Fresnel sheen + sun highlight + shoreline foam
+    vec3 skyReflect = mix(uFogColor, vec3(0.35, 0.62, 0.88), 0.45);
+    vec3 lit = mix(waterCol, skyReflect, clamp(fresnel * 0.55, 0.0, 0.65)) + vec3(1.0, 0.96, 0.84) * spec;
+    float shoreWave = 1.0 - smoothstep(0.0, 0.95, abs(vDepth - (0.18 + 0.12 * sin(uTime * 2.1 + vWorldPos.x * 0.08))));
+    lit = mix(lit, vec3(0.88, 0.95, 0.98), shoreWave * 0.65);
+
+    float dist = length(uCamPos - vWorldPos);
+    float fogFactor = clamp((dist - 900.0) / 3400.0 * uFogDensity, 0.0, 0.78);
+    vec3 finalCol = mix(lit, uFogColor, fogFactor);
+    float alpha = clamp(0.28 + clamp(vDepth, 0.0, 4.0) * 0.15 + fresnel * 0.25, 0.24, 0.92);
+    FragColor = vec4(finalCol, alpha);
+}
+)";
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -643,6 +739,8 @@ void MapEditorRuntime::ReleaseGlResourcesLocked() {
     if (m_propProgram)    { glDeleteProgram(m_propProgram);    m_propProgram = 0; }
     if (m_wireProgram)    { glDeleteProgram(m_wireProgram);    m_wireProgram = 0; }
     if (m_skyProgram)     { glDeleteProgram(m_skyProgram);     m_skyProgram = 0; }
+    if (m_roadProgram)    { glDeleteProgram(m_roadProgram);    m_roadProgram = 0; }
+    if (m_waterProgram)   { glDeleteProgram(m_waterProgram);   m_waterProgram = 0; }
     if (m_splatTex)       { glDeleteTextures(1, &m_splatTex);  m_splatTex = 0; }
     for (int i = 0; i < 4; ++i) {
         if (m_layerTextures[i]) { glDeleteTextures(1, &m_layerTextures[i]); m_layerTextures[i] = 0; }
@@ -650,6 +748,12 @@ void MapEditorRuntime::ReleaseGlResourcesLocked() {
     if (m_dynamicSkinVbo) { glDeleteBuffers(1, &m_dynamicSkinVbo); m_dynamicSkinVbo = 0; }
     if (m_wireBoxVbo)     { glDeleteBuffers(1, &m_wireBoxVbo);     m_wireBoxVbo = 0; }
     if (m_skyVbo)         { glDeleteBuffers(1, &m_skyVbo);         m_skyVbo = 0; }
+    if (m_roadVbo)        { glDeleteBuffers(1, &m_roadVbo);        m_roadVbo = 0; }
+    if (m_roadIbo)        { glDeleteBuffers(1, &m_roadIbo);        m_roadIbo = 0; }
+    if (m_waterVbo)       { glDeleteBuffers(1, &m_waterVbo);       m_waterVbo = 0; }
+    if (m_waterIbo)       { glDeleteBuffers(1, &m_waterIbo);       m_waterIbo = 0; }
+    m_roadMeshDirty = true;
+    m_waterMeshDirty = true;
 
     for (auto& [_, chunk] : m_gpuChunks) {
         if (chunk.vbo) glDeleteBuffers(1, &chunk.vbo);
@@ -678,7 +782,10 @@ bool MapEditorRuntime::InitGlShadersLocked() {
     m_terrainProgram = LinkProgram(kTerrainVS, kTerrainFS);
     m_propProgram = LinkProgram(kPropVS, kPropFS);
     m_wireProgram = LinkProgram(kWireVS, kWireFS);
-    return m_skyProgram && m_terrainProgram && m_propProgram && m_wireProgram;
+    m_roadProgram = LinkProgram(kRoadVS, kRoadFS);
+    m_waterProgram = LinkProgram(kWaterVS, kWaterFS);
+    return m_skyProgram && m_terrainProgram && m_propProgram &&
+           m_wireProgram && m_roadProgram && m_waterProgram;
 }
 
 void MapEditorRuntime::CreateProceduralTerrainTexturesLocked() {
@@ -886,6 +993,10 @@ void MapEditorRuntime::UploadModelTexturesAndMeshesLocked(RegisteredModel& reg) 
 void MapEditorRuntime::RebuildDirtyChunksLocked(const float camEye[3], int32_t maxRebuilds) {
     std::vector<std::pair<int32_t, int32_t>> dirtyFromWorld;
     m_terrain.ConsumeDirtyChunks(dirtyFromWorld);
+    if (!dirtyFromWorld.empty()) {
+        m_waterMeshDirty = true;
+        if (!m_roads.empty()) m_roadMeshDirty = true;
+    }
     for (const auto& k : dirtyFromWorld) {
         m_gpuChunks[k].dirty = true;
     }
@@ -1435,6 +1546,11 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
         }
         glDisableVertexAttribArray(0);
     }
+
+    // Road Splines Ribbon & Ocean Water Plane Pass
+    m_waterTimeSec += dt;
+    DrawRoadsAndMarkersLocked(viewProj, sunDir, fogCol, eye, drawCalls, triCount);
+    DrawWaterPlaneLocked(viewProj, sunDir, fogCol, eye, drawCalls, triCount);
 
     // 3D Interactive Transform Gizmo (Red X, Green Y, Blue Z) for Unlocked Selection
     DrawTransformGizmoLocked(eye, viewProj, drawCalls);
@@ -2024,6 +2140,14 @@ void MapEditorRuntime::OnTouchTap(float normX, float normY) {
         return;
     }
 
+    if (m_toolMode == EditorToolMode::ROAD_SPLINE) {
+        float hx, hy, hz;
+        if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            AddRoadPointAt(hx, hz);
+        }
+        return;
+    }
+
     if (m_toolMode == EditorToolMode::SCULPT || m_toolMode == EditorToolMode::PAINT) {
         float hx, hy, hz;
         if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
@@ -2585,6 +2709,357 @@ void MapEditorRuntime::UploadCustomLayerTexturesLocked() {
         cl.needsUpload = false;
     }
     glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: Road / Path Spline Tool & Ocean Water Plane
+// ---------------------------------------------------------------------------
+void MapEditorRuntime::SetRoadSettings(float widthMeters, bool autoFlatten) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_activeRoadWidth = std::clamp(widthMeters, 3.0f, 36.0f);
+    m_roadAutoFlatten = autoFlatten;
+    if (!m_roads.empty()) {
+        m_roads.back().widthMeters = m_activeRoadWidth;
+        m_roads.back().autoFlatten = m_roadAutoFlatten;
+        m_roadMeshDirty = true;
+    }
+}
+
+uint32_t MapEditorRuntime::AddRoadPointAt(float worldX, float worldZ) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_roads.empty()) {
+        RoadSpline road;
+        road.id = m_nextRoadId++;
+        road.name = "Road_" + std::to_string(road.id);
+        road.widthMeters = m_activeRoadWidth;
+        road.autoFlatten = m_roadAutoFlatten;
+        m_roads.push_back(std::move(road));
+    }
+    auto& active = m_roads.back();
+    active.widthMeters = m_activeRoadWidth;
+    active.autoFlatten = m_roadAutoFlatten;
+
+    terrain::SplinePoint pt;
+    pt.x = worldX;
+    pt.z = worldZ;
+    pt.y = m_terrain.GetHeightAt(worldX, worldZ);
+    active.points.push_back(pt);
+
+    if (active.autoFlatten && active.points.size() >= 2) {
+        m_terrain.BeginStroke();
+        m_terrain.ApplyRoadSplineFlattenAndPaint(active.points, active.widthMeters, true, true);
+        if (m_terrain.EndStroke() != nullptr) {
+            PushTerrainUndoRecordLocked();
+        }
+    } else if (active.points.size() >= 2) {
+        m_terrain.BeginStroke();
+        m_terrain.ApplyRoadSplineFlattenAndPaint(active.points, active.widthMeters, false, true);
+        if (m_terrain.EndStroke() != nullptr) {
+            PushTerrainUndoRecordLocked();
+        }
+    }
+
+    m_roadMeshDirty = true;
+    return static_cast<uint32_t>(active.points.size());
+}
+
+void MapEditorRuntime::StartNewRoadSpline() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_roads.empty() && m_roads.back().points.empty()) return;
+    RoadSpline road;
+    road.id = m_nextRoadId++;
+    road.name = "Road_" + std::to_string(road.id);
+    road.widthMeters = m_activeRoadWidth;
+    road.autoFlatten = m_roadAutoFlatten;
+    m_roads.push_back(std::move(road));
+}
+
+bool MapEditorRuntime::UndoLastRoadPoint() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    while (!m_roads.empty() && m_roads.back().points.empty()) {
+        m_roads.pop_back();
+    }
+    if (m_roads.empty()) return false;
+    m_roads.back().points.pop_back();
+    if (m_roads.back().points.empty() && m_roads.size() > 1) {
+        m_roads.pop_back();
+    }
+    m_roadMeshDirty = true;
+    return true;
+}
+
+bool MapEditorRuntime::FlattenTerrainAlongActiveRoad() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    bool applied = false;
+    m_terrain.BeginStroke();
+    for (const auto& r : m_roads) {
+        if (r.points.size() >= 2) {
+            m_terrain.ApplyRoadSplineFlattenAndPaint(r.points, r.widthMeters, true, true);
+            applied = true;
+        }
+    }
+    if (applied && m_terrain.EndStroke() != nullptr) {
+        PushTerrainUndoRecordLocked();
+        m_roadMeshDirty = true;
+        return true;
+    }
+    m_terrain.EndStroke();
+    return false;
+}
+
+void MapEditorRuntime::ClearAllRoads() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_roads.clear();
+    m_roadIndexCount = 0;
+    m_roadMeshDirty = true;
+}
+
+std::vector<RoadSpline> MapEditorRuntime::GetRoads() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_roads;
+}
+
+void MapEditorRuntime::RestoreRoads(const std::vector<RoadSpline>& roads) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_roads = roads;
+    uint32_t maxId = 0;
+    for (const auto& r : m_roads) maxId = std::max(maxId, r.id);
+    m_nextRoadId = maxId + 1;
+    m_roadMeshDirty = true;
+}
+
+void MapEditorRuntime::SetWaterSettings(bool enabled, float waterLevelMeters) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    bool changed = (m_waterEnabled != enabled) || (std::abs(m_waterLevelMeters - waterLevelMeters) > 0.01f);
+    m_waterEnabled = enabled;
+    m_waterLevelMeters = std::clamp(waterLevelMeters, -60.0f, 180.0f);
+    if (changed) m_waterMeshDirty = true;
+}
+
+void MapEditorRuntime::GetWaterSettings(bool& outEnabled, float& outWaterLevel) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    outEnabled = m_waterEnabled;
+    outWaterLevel = m_waterLevelMeters;
+}
+
+void MapEditorRuntime::RebuildRoadMeshLocked() {
+    m_roadMeshDirty = false;
+    std::vector<float> verts;
+    std::vector<uint32_t> indices;
+
+    for (const auto& road : m_roads) {
+        if (road.points.size() < 2) continue;
+        auto dense = terrain::TerrainWorld::SampleCatmullRomSpline(road.points, 12);
+        if (dense.size() < 2) continue;
+
+        float halfW = road.widthMeters * 0.5f;
+        uint32_t baseVertex = static_cast<uint32_t>(verts.size() / 5);
+        float accumLen = 0.0f;
+
+        for (size_t i = 0; i < dense.size(); ++i) {
+            float tx = 0.0f, tz = 0.0f;
+            if (i + 1 < dense.size()) {
+                tx += dense[i + 1].x - dense[i].x;
+                tz += dense[i + 1].z - dense[i].z;
+            }
+            if (i > 0) {
+                tx += dense[i].x - dense[i - 1].x;
+                tz += dense[i].z - dense[i - 1].z;
+            }
+            float len = std::sqrt(tx * tx + tz * tz);
+            if (len < 1e-4f) { tx = 1.0f; tz = 0.0f; len = 1.0f; }
+            float nx = -tz / len;
+            float nz = tx / len;
+
+            if (i > 0) {
+                float dx = dense[i].x - dense[i - 1].x;
+                float dz = dense[i].z - dense[i - 1].z;
+                accumLen += std::sqrt(dx * dx + dz * dz);
+            }
+
+            float lx = dense[i].x - nx * halfW;
+            float lz = dense[i].z - nz * halfW;
+            float ly = m_terrain.GetHeightAt(lx, lz) + 0.22f;
+
+            float rx = dense[i].x + nx * halfW;
+            float rz = dense[i].z + nz * halfW;
+            float ry = m_terrain.GetHeightAt(rx, rz) + 0.22f;
+
+            verts.push_back(lx); verts.push_back(ly); verts.push_back(lz); verts.push_back(0.0f); verts.push_back(accumLen);
+            verts.push_back(rx); verts.push_back(ry); verts.push_back(rz); verts.push_back(1.0f); verts.push_back(accumLen);
+        }
+
+        for (size_t i = 0; i + 1 < dense.size(); ++i) {
+            uint32_t v0 = baseVertex + static_cast<uint32_t>(i * 2);
+            uint32_t v1 = v0 + 1;
+            uint32_t v2 = v0 + 2;
+            uint32_t v3 = v0 + 3;
+            indices.push_back(v0); indices.push_back(v2); indices.push_back(v1);
+            indices.push_back(v1); indices.push_back(v2); indices.push_back(v3);
+        }
+    }
+
+    m_roadIndexCount = static_cast<uint32_t>(indices.size());
+    if (m_roadIndexCount == 0) return;
+
+    if (!m_roadVbo) glGenBuffers(1, &m_roadVbo);
+    if (!m_roadIbo) glGenBuffers(1, &m_roadIbo);
+    glBindBuffer(GL_ARRAY_BUFFER, m_roadVbo);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_roadIbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint32_t), indices.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void MapEditorRuntime::RebuildWaterMeshLocked() {
+    m_waterMeshDirty = false;
+    float ws = m_terrain.GetWorldSizeMeters();
+    float pad = 550.0f;
+    float minXZ = -pad;
+    float maxXZ = ws + pad;
+    constexpr int32_t kGrid = 56;
+
+    std::vector<float> verts;
+    std::vector<uint32_t> indices;
+    verts.reserve(static_cast<size_t>((kGrid + 1) * (kGrid + 1)) * 4);
+    indices.reserve(static_cast<size_t>(kGrid * kGrid) * 6);
+
+    for (int32_t gz = 0; gz <= kGrid; ++gz) {
+        float tz = static_cast<float>(gz) / static_cast<float>(kGrid);
+        float wz = minXZ + tz * (maxXZ - minXZ);
+        for (int32_t gx = 0; gx <= kGrid; ++gx) {
+            float tx = static_cast<float>(gx) / static_cast<float>(kGrid);
+            float wx = minXZ + tx * (maxXZ - minXZ);
+            float groundY = m_terrain.GetHeightAt(std::clamp(wx, 0.0f, ws), std::clamp(wz, 0.0f, ws));
+            float depth = m_waterLevelMeters - groundY;
+            if (wx < 0.0f || wx > ws || wz < 0.0f || wz > ws) {
+                depth = std::max(depth, 16.0f);
+            }
+            verts.push_back(wx);
+            verts.push_back(m_waterLevelMeters);
+            verts.push_back(wz);
+            verts.push_back(depth);
+        }
+    }
+
+    for (int32_t gz = 0; gz < kGrid; ++gz) {
+        for (int32_t gx = 0; gx < kGrid; ++gx) {
+            uint32_t i0 = static_cast<uint32_t>(gz * (kGrid + 1) + gx);
+            uint32_t i1 = i0 + 1;
+            uint32_t i2 = i0 + static_cast<uint32_t>(kGrid + 1);
+            uint32_t i3 = i2 + 1;
+            indices.push_back(i0); indices.push_back(i2); indices.push_back(i1);
+            indices.push_back(i1); indices.push_back(i2); indices.push_back(i3);
+        }
+    }
+
+    m_waterIndexCount = static_cast<uint32_t>(indices.size());
+    if (!m_waterVbo) glGenBuffers(1, &m_waterVbo);
+    if (!m_waterIbo) glGenBuffers(1, &m_waterIbo);
+    glBindBuffer(GL_ARRAY_BUFFER, m_waterVbo);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_waterIbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint32_t), indices.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void MapEditorRuntime::DrawRoadsAndMarkersLocked(const std::array<float, 16>& viewProj,
+                                                 const float sunDir[3], const float fogCol[3],
+                                                 const float eye[3], uint32_t& drawCalls, uint32_t& triCount) {
+    if (m_roadMeshDirty) RebuildRoadMeshLocked();
+
+    if (m_roadIndexCount > 0 && m_roadProgram && m_roadVbo && m_roadIbo) {
+        glDisable(GL_CULL_FACE);
+        glUseProgram(m_roadProgram);
+        glUniformMatrix4fv(glGetUniformLocation(m_roadProgram, "uViewProj"), 1, GL_FALSE, viewProj.data());
+        glUniform3fv(glGetUniformLocation(m_roadProgram, "uSunDir"), 1, sunDir);
+        glUniform3fv(glGetUniformLocation(m_roadProgram, "uCamPos"), 1, eye);
+        glUniform1f(glGetUniformLocation(m_roadProgram, "uFogDensity"), m_visual.fogDensity);
+        glUniform3fv(glGetUniformLocation(m_roadProgram, "uFogColor"), 1, fogCol);
+
+        glBindBuffer(GL_ARRAY_BUFFER, m_roadVbo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_roadIbo);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(0));
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(12));
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(m_roadIndexCount), GL_UNSIGNED_INT, nullptr);
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glEnable(GL_CULL_FACE);
+        drawCalls++;
+        triCount += m_roadIndexCount / 3;
+    }
+
+    // Draw Spline Control Point Beacons when Road tool is active
+    if (m_toolMode == EditorToolMode::ROAD_SPLINE && !m_roads.empty()) {
+        std::vector<float> pinVerts;
+        for (const auto& road : m_roads) {
+            for (const auto& pt : road.points) {
+                float y = m_terrain.GetHeightAt(pt.x, pt.z);
+                pinVerts.push_back(pt.x); pinVerts.push_back(y); pinVerts.push_back(pt.z);
+                pinVerts.push_back(pt.x); pinVerts.push_back(y + 9.0f); pinVerts.push_back(pt.z);
+                pinVerts.push_back(pt.x - 1.8f); pinVerts.push_back(y + 0.4f); pinVerts.push_back(pt.z);
+                pinVerts.push_back(pt.x + 1.8f); pinVerts.push_back(y + 0.4f); pinVerts.push_back(pt.z);
+                pinVerts.push_back(pt.x); pinVerts.push_back(y + 0.4f); pinVerts.push_back(pt.z - 1.8f);
+                pinVerts.push_back(pt.x); pinVerts.push_back(y + 0.4f); pinVerts.push_back(pt.z + 1.8f);
+            }
+        }
+        if (!pinVerts.empty()) {
+            glDisable(GL_DEPTH_TEST);
+            glUseProgram(m_wireProgram);
+            glUniformMatrix4fv(glGetUniformLocation(m_wireProgram, "uMVP"), 1, GL_FALSE, viewProj.data());
+            glUniform4f(glGetUniformLocation(m_wireProgram, "uColor"), 0.16f, 0.94f, 1.0f, 1.0f);
+            glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
+            glBufferData(GL_ARRAY_BUFFER, pinVerts.size() * sizeof(float), pinVerts.data(), GL_DYNAMIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+            glLineWidth(4.0f);
+            glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(pinVerts.size() / 3));
+            glDisableVertexAttribArray(0);
+            glEnable(GL_DEPTH_TEST);
+            drawCalls++;
+        }
+    }
+}
+
+void MapEditorRuntime::DrawWaterPlaneLocked(const std::array<float, 16>& viewProj,
+                                            const float sunDir[3], const float fogCol[3],
+                                            const float eye[3], uint32_t& drawCalls, uint32_t& triCount) {
+    if (!m_waterEnabled || !m_waterProgram) return;
+    if (m_waterMeshDirty) RebuildWaterMeshLocked();
+    if (m_waterIndexCount == 0 || !m_waterVbo || !m_waterIbo) return;
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glUseProgram(m_waterProgram);
+    glUniformMatrix4fv(glGetUniformLocation(m_waterProgram, "uViewProj"), 1, GL_FALSE, viewProj.data());
+    glUniform1f(glGetUniformLocation(m_waterProgram, "uTime"), m_waterTimeSec);
+    glUniform3fv(glGetUniformLocation(m_waterProgram, "uSunDir"), 1, sunDir);
+    glUniform3fv(glGetUniformLocation(m_waterProgram, "uCamPos"), 1, eye);
+    glUniform1f(glGetUniformLocation(m_waterProgram, "uFogDensity"), m_visual.fogDensity);
+    glUniform3fv(glGetUniformLocation(m_waterProgram, "uFogColor"), 1, fogCol);
+
+    glBindBuffer(GL_ARRAY_BUFFER, m_waterVbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_waterIbo);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(12));
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(m_waterIndexCount), GL_UNSIGNED_INT, nullptr);
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    drawCalls++;
+    triCount += m_waterIndexCount / 3;
 }
 
 uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, float z) {

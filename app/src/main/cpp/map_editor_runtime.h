@@ -96,6 +96,14 @@ struct CompoundPrefab {
     std::vector<CompoundPrefabItem> items;
 };
 
+struct RoadSpline {
+    uint32_t id = 0;
+    std::string name;
+    float widthMeters = 10.0f;
+    bool autoFlatten = true;
+    std::vector<terrain::SplinePoint> points;
+};
+
 class MapEditorRuntime {
 public:
     static MapEditorRuntime& Instance();
@@ -134,6 +142,18 @@ public:
     void ResetSampleMap(float worldSizeMeters = 2450.0f);
     [[nodiscard]] float GetTerrainHeightAt(float worldX, float worldZ);
     [[nodiscard]] float GetWorldSizeMeters();
+
+    // Phase 4: Point-to-Point Road Spline Tool & Ocean Water Plane
+    void SetRoadSettings(float widthMeters, bool autoFlatten);
+    uint32_t AddRoadPointAt(float worldX, float worldZ);
+    void StartNewRoadSpline();
+    bool UndoLastRoadPoint();
+    bool FlattenTerrainAlongActiveRoad();
+    void ClearAllRoads();
+    [[nodiscard]] std::vector<RoadSpline> GetRoads() const;
+    void RestoreRoads(const std::vector<RoadSpline>& roads);
+    void SetWaterSettings(bool enabled, float waterLevelMeters);
+    void GetWaterSettings(bool& outEnabled, float& outWaterLevel) const;
 
     // Godot-inspired Multi-Touch Camera Controls (Full-Range Zoom & Smooth Pan/Orbit/Focus)
     void OrbitCamera(float deltaYawDeg, float deltaPitchDeg);
@@ -368,12 +388,40 @@ private:
     GLuint m_skyVbo = 0;
     std::map<std::pair<int32_t, int32_t>, GpuChunkMesh> m_gpuChunks;
 
+    // Phase 4: Road Spline & Ocean Water Plane GPU Resources
+    std::vector<RoadSpline> m_roads;
+    uint32_t m_nextRoadId = 1;
+    float m_activeRoadWidth = 10.0f;
+    bool m_roadAutoFlatten = true;
+    GLuint m_roadProgram = 0;
+    GLuint m_roadVbo = 0;
+    GLuint m_roadIbo = 0;
+    uint32_t m_roadIndexCount = 0;
+    bool m_roadMeshDirty = false;
+
+    bool m_waterEnabled = true;
+    float m_waterLevelMeters = 2.0f;
+    float m_waterTimeSec = 0.0f;
+    GLuint m_waterProgram = 0;
+    GLuint m_waterVbo = 0;
+    GLuint m_waterIbo = 0;
+    uint32_t m_waterIndexCount = 0;
+    bool m_waterMeshDirty = true;
+
     void ReleaseGlResourcesLocked();
     bool InitGlShadersLocked();
     void CreateProceduralTerrainTexturesLocked();
     void UploadSplatTextureLocked();
     void UploadModelTexturesAndMeshesLocked(RegisteredModel& reg);
     void RebuildDirtyChunksLocked(const float camEye[3], int32_t maxRebuilds);
+    void RebuildRoadMeshLocked();
+    void RebuildWaterMeshLocked();
+    void DrawRoadsAndMarkersLocked(const std::array<float, 16>& viewProj,
+                                   const float sunDir[3], const float fogCol[3],
+                                   const float eye[3], uint32_t& drawCalls, uint32_t& triCount);
+    void DrawWaterPlaneLocked(const std::array<float, 16>& viewProj,
+                              const float sunDir[3], const float fogCol[3],
+                              const float eye[3], uint32_t& drawCalls, uint32_t& triCount);
 
     void ComputeCameraVectorsLocked(float outEye[3], std::array<float, 16>& outView,
                                     std::array<float, 16>& outProj,
