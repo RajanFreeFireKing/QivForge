@@ -321,6 +321,96 @@ void TestPhase5BattleRoyaleMarkerPresetsAndMeshes() {
     std::cout << "[PASS] TestPhase5BattleRoyaleMarkerPresetsAndMeshes" << std::endl;
 }
 
+void TestPhase7CompleteSceneGlbAndObjExport() {
+    std::cout << "[RUN] TestPhase7CompleteSceneGlbAndObjExport..." << std::endl;
+
+    TerrainWorld world;
+    MapTerrainConfig cfg;
+    cfg.worldSizeMeters = 512.0f;
+    cfg.chunksPerAxis = 4;
+    cfg.chunkResolution = 33;
+    cfg.splatResolution = 32;
+    cfg.minHeight = -10.0f;
+    cfg.maxHeight = 120.0f;
+    world.ConfigureMap(cfg);
+    world.GenerateSampleTerrain(512.0f);
+
+    auto convertPreset = [](const char* presetId) {
+        GltfModel mdl = GltfImporter::CreatePresetProp(presetId);
+        TerrainWorld::ExportSubMeshData sub;
+        sub.name = mdl.name;
+        const auto& m = mdl.meshes[0];
+        for (int c = 0; c < 4; ++c) sub.baseColor[c] = m.material.baseColor[c];
+        for (size_t i = 0; i < m.vertices.size(); ++i) {
+            sub.positions.insert(sub.positions.end(), m.vertices[i].position, m.vertices[i].position + 3);
+            sub.normals.insert(sub.normals.end(), m.vertices[i].normal, m.vertices[i].normal + 3);
+            sub.uvs.insert(sub.uvs.end(), m.vertices[i].uv, m.vertices[i].uv + 2);
+            if (i < m.colors.size()) {
+                sub.colors.insert(sub.colors.end(), m.colors[i].begin(), m.colors[i].end());
+            } else {
+                sub.colors.insert(sub.colors.end(), m.material.baseColor, m.material.baseColor + 4);
+            }
+        }
+        sub.indices = m.indices;
+        return sub;
+    };
+
+    std::vector<TerrainWorld::ExportSubMeshData> assets = {
+        convertPreset("house"),
+        convertPreset("tree")
+    };
+    std::vector<TerrainWorld::ExportPropInstanceRef> instances;
+    TerrainWorld::ExportPropInstanceRef h1;
+    h1.name = "TestHouse_1"; h1.assetIndex = 0;
+    h1.pos[0] = 220.0f; h1.pos[1] = 25.0f; h1.pos[2] = 240.0f;
+    h1.rotDeg[1] = 45.0f;
+    h1.scale[0] = h1.scale[1] = h1.scale[2] = 2.0f;
+    instances.push_back(h1);
+
+    TerrainWorld::ExportPropInstanceRef t1;
+    t1.name = "TestTree_2"; t1.assetIndex = 1;
+    t1.pos[0] = 280.0f; t1.pos[1] = 30.0f; t1.pos[2] = 260.0f;
+    t1.scale[0] = t1.scale[1] = t1.scale[2] = 1.5f;
+    instances.push_back(t1);
+
+    const char* tmpEnv = std::getenv("TMPDIR");
+    std::string baseDir = tmpEnv ? std::string(tmpEnv) : std::string(".");
+    std::string objPath = baseDir + "/qiv_scene_p7.obj";
+    std::string glbPath = baseDir + "/qiv_scene_p7.glb";
+
+    assert(world.ExportSceneObj(objPath, 8, true, assets, instances));
+    assert(world.ExportSceneGlb(glbPath, 8, true, assets, instances));
+
+    // Verify OBJ contains both terrain object and prop objects
+    std::ifstream objIn(objPath);
+    assert(objIn.is_open());
+    std::string objContent((std::istreambuf_iterator<char>(objIn)), std::istreambuf_iterator<char>());
+    assert(objContent.find("o QivForgeTerrain") != std::string::npos);
+    assert(objContent.find("o TestHouse_1") != std::string::npos);
+    assert(objContent.find("o TestTree_2") != std::string::npos);
+
+    // Verify multi-mesh / multi-node binary GLB re-imports cleanly
+    std::ifstream glbFile(glbPath, std::ios::binary | std::ios::ate);
+    assert(glbFile.is_open());
+    size_t sz = static_cast<size_t>(glbFile.tellg());
+    glbFile.seekg(0);
+    std::vector<uint8_t> bytes(sz);
+    glbFile.read(reinterpret_cast<char*>(bytes.data()), sz);
+    glbFile.close();
+
+    GltfModel sceneGlb = GltfImporter::LoadFromGlbMemory(bytes.data(), bytes.size());
+    assert(sceneGlb.valid);
+    assert(sceneGlb.meshes.size() == 3);
+    assert(sceneGlb.nodes.size() == 3);
+    assert(std::abs(sceneGlb.nodes[1].translation[0] - 220.0f) < 0.05f);
+    assert(std::abs(sceneGlb.nodes[2].translation[2] - 260.0f) < 0.05f);
+
+    std::remove(objPath.c_str());
+    std::remove(glbPath.c_str());
+
+    std::cout << "[PASS] TestPhase7CompleteSceneGlbAndObjExport" << std::endl;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "  MAP EDITOR ENGINE UNIT TESTS          " << std::endl;
@@ -332,6 +422,7 @@ int main() {
     TestPhase3StampsGaussianAndNoiseBrush();
     TestPhase4RoadSplineAndCatmullRom();
     TestPhase5BattleRoyaleMarkerPresetsAndMeshes();
+    TestPhase7CompleteSceneGlbAndObjExport();
 
     std::cout << "ALL MAP EDITOR ENGINE TESTS PASSED!" << std::endl;
     return 0;

@@ -478,6 +478,9 @@ private:
                                   uint32_t& drawCalls);
     void DrawBrushPreviewRingLocked(const std::array<float, 16>& viewProj, uint32_t& drawCalls);
     void DrawRuler3dLocked(const std::array<float, 16>& viewProj, uint32_t& drawCalls);
+    void BuildSceneExportPayloadLocked(
+        std::vector<terrain::TerrainWorld::ExportSubMeshData>& outAssets,
+        std::vector<terrain::TerrainWorld::ExportPropInstanceRef>& outInstances) const;
     void UploadCustomLayerTexturesLocked();
     float NextRand01Locked() noexcept;
 };

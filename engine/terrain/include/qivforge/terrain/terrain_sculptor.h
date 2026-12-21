@@ -188,8 +188,32 @@ public:
                             float worldSizeMeters, float minHeight, float maxHeight);
 
     // Streaming mesh export (.obj / .glb) with low-RAM footprint
+    struct ExportSubMeshData {
+        std::string name;
+        float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        std::vector<float> positions; // 3 floats * vertexCount
+        std::vector<float> normals;   // 3 floats * vertexCount
+        std::vector<float> uvs;       // 2 floats * vertexCount
+        std::vector<float> colors;    // 4 floats * vertexCount
+        std::vector<uint32_t> indices;
+    };
+
+    struct ExportPropInstanceRef {
+        std::string name;
+        int32_t assetIndex = 0;
+        float pos[3] = {0.0f, 0.0f, 0.0f};
+        float rotDeg[3] = {0.0f, 0.0f, 0.0f};
+        float scale[3] = {1.0f, 1.0f, 1.0f};
+    };
+
     bool ExportTerrainObj(const std::string& filePath, int32_t lodStep = 4, bool includeVertexColors = true) const;
     bool ExportTerrainGlb(const std::string& filePath, int32_t lodStep = 4, bool includeVertexColors = true) const;
+    bool ExportSceneObj(const std::string& filePath, int32_t lodStep, bool includeVertexColors,
+                        const std::vector<ExportSubMeshData>& extraAssets,
+                        const std::vector<ExportPropInstanceRef>& propInstances) const;
+    bool ExportSceneGlb(const std::string& filePath, int32_t lodStep, bool includeVertexColors,
+                        const std::vector<ExportSubMeshData>& extraAssets,
+                        const std::vector<ExportPropInstanceRef>& propInstances) const;
 
 private:
     std::map<std::pair<int32_t, int32_t>, std::shared_ptr<TerrainChunk>> m_chunks;

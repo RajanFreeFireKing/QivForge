@@ -205,6 +205,43 @@ class MapEditorTest {
     }
 
     @Test
+    fun testPhase7AutoSaveRecoveryAndAnimationScrub() {
+        val tmpDir = kotlin.io.path.createTempDirectory("qivforge_autosave_test").toFile()
+        try {
+            assertFalse(MapLayoutSerializer.hasAutoSave(tmpDir))
+            val saved = MapLayoutSerializer.saveAutoSave(
+                workspaceDir = tmpDir,
+                lowPolyPreview = true,
+                lowRamSafeMode = true,
+                cameraLock = true,
+                customModels = emptyList(),
+                waterEnabled = true,
+                waterLevelMeters = 7.5f
+            )
+            assertTrue(saved)
+            assertTrue(MapLayoutSerializer.hasAutoSave(tmpDir))
+            val restoredJson = MapLayoutSerializer.readAutoSaveJson(tmpDir)
+            assertTrue(restoredJson != null && restoredJson.contains("\"water\"") && restoredJson.contains("7.5"))
+
+            MapLayoutSerializer.clearAutoSave(tmpDir)
+            assertFalse(MapLayoutSerializer.hasAutoSave(tmpDir))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // Verify animTime serialization + host scrub call safety
+        val samplePropsJson = """[{"id":1,"parentId":0,"assetId":"character","name":"Bot_1","category":"Props","visible":true,"locked":false,"pos":[1200,20,1200],"rot":[0,90,0],"scale":[2,2,2],"animIndex":1,"animPlaying":false,"animLoop":true,"animTime":0.75}]"""
+        val parsed = MapLayoutSerializer.parsePropsJson(samplePropsJson)
+        assertEquals(1, parsed.size)
+        assertEquals(0.75f, parsed[0].animTime, 0.001f)
+        assertFalse(parsed[0].animPlaying)
+
+        if (!NativeBridge.isNativeLoaded()) {
+            assertFalse(NativeBridge.mapSetSelectedPropAnim(animIdx = 1, playing = false, loop = true, timeSec = 0.75f))
+        }
+    }
+
+    @Test
     fun testNativeBridgeMapEditorHostSafety() {
         if (!NativeBridge.isNativeLoaded()) {
             NativeBridge.mapInitDefault()

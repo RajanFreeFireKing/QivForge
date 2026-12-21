@@ -3856,14 +3856,166 @@ bool MapEditorRuntime::ImportCompactTerrainState(int32_t gridRes, int32_t splatR
     return ok;
 }
 
+void MapEditorRuntime::BuildSceneExportPayloadLocked(
+    std::vector<terrain::TerrainWorld::ExportSubMeshData>& outAssets,
+    std::vector<terrain::TerrainWorld::ExportPropInstanceRef>& outInstances) const {
+    outAssets.clear();
+    outInstances.clear();
+
+    std::unordered_map<std::string, int32_t> assetIdxMap;
+    for (const auto& prop : m_props) {
+        if (!prop.visible) continue;
+        if (prop.assetId.rfind("marker_", 0) == 0) continue; // Editor-only pins stored in JSON
+        auto mIt = m_models.find(prop.assetId);
+        if (mIt == m_models.end() || !mIt->second.model.valid || mIt->second.model.meshes.empty()) continue;
+
+        int32_t assetIdx = -1;
+        auto found = assetIdxMap.find(prop.assetId);
+        if (found != assetIdxMap.end()) {
+            assetIdx = found->second;
+        } else {
+            const auto& mdl = mIt->second.model;
+            terrain::TerrainWorld::ExportSubMeshData combined;
+            combined.name = mIt->second.displayName.empty() ? prop.assetId : mIt->second.displayName;
+            for (int c = 0; c < 4; ++c) {
+                combined.baseColor[c] = mdl.meshes.front().material.baseColor[c];
+            }
+            std::vector<std::array<float, 16>> nodeWorldMats;
+            if (!mdl.nodes.empty()) {
+                mdl.EvaluateNodeTransforms(-1, 0.0f, nodeWorldMats);
+            }
+
+            for (const auto& mesh : mdl.meshes) {
+                if (mesh.vertices.empty() || mesh.indices.empty()) continue;
+                std::array<float, 16> nm = IdentityMat4();
+                if (mesh.nodeIndex >= 0 && static_cast<size_t>(mesh.nodeIndex) < nodeWorldMats.size()) {
+                    nm = nodeWorldMats[static_cast<size_t>(mesh.nodeIndex)];
+                }
+                uint32_t vBase = static_cast<uint32_t>(combined.positions.size() / 3);
+                bool hasVCol = (mesh.colors.size() == mesh.vertices.size());
+                for (size_t vi = 0; vi < mesh.vertices.size(); ++vi) {
+                    const auto& vert = mesh.vertices[vi];
+                    const float* p = vert.position;
+                    const float* n = vert.normal;
+                    combined.positions.push_back(nm[0] * p[0] + nm[4] * p[1] + nm[8]  * p[2] + nm[12]);
+                    combined.positions.push_back(nm[1] * p[0] + nm[5] * p[1] + nm[9]  * p[2] + nm[13]);
+                    combined.positions.push_back(nm[2] * p[0] + nm[6] * p[1] + nm[10] * p[2] + nm[14]);
+
+                    float nx = nm[0] * n[0] + nm[4] * n[1] + nm[8]  * n[2];
+                    float ny = nm[1] * n[0] + nm[5] * n[1] + nm[9]  * n[2];
+                    float nz = nm[2] * n[0] + nm[6] * n[1] + nm[10] * n[2];
+                    float nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nl > 1e-5f) { nx /= nl; ny /= nl; nz /= nl; }
+                    else { nx = 0.0f; ny = 1.0f; nz = 0.0f; }
+                    combined.normals.push_back(nx);
+                    combined.normals.push_back(ny);
+                    combined.normals.push_back(nz);
+
+                    combined.uvs.push_back(vert.uv[0]);
+                    combined.uvs.push_back(vert.uv[1]);
+
+                    if (hasVCol) {
+                        combined.colors.push_back(mesh.colors[vi][0] * mesh.material.baseColor[0]);
+                        combined.colors.push_back(mesh.colors[vi][1] * mesh.material.baseColor[1]);
+                        combined.colors.push_back(mesh.colors[vi][2] * mesh.material.baseColor[2]);
+                        combined.colors.push_back(mesh.colors[vi][3] * mesh.material.baseColor[3]);
+                    } else {
+                        combined.colors.push_back(mesh.material.baseColor[0]);
+                        combined.colors.push_back(mesh.material.baseColor[1]);
+                        combined.colors.push_back(mesh.material.baseColor[2]);
+                        combined.colors.push_back(mesh.material.baseColor[3]);
+                    }
+                }
+                for (uint32_t idx : mesh.indices) {
+                    if (idx < mesh.vertices.size()) {
+                        combined.indices.push_back(vBase + idx);
+                    }
+                }
+            }
+
+            if (combined.positions.empty() || combined.indices.empty()) continue;
+            assetIdx = static_cast<int32_t>(outAssets.size());
+            assetIdxMap[prop.assetId] = assetIdx;
+            outAssets.push_back(std::move(combined));
+        }
+
+        terrain::TerrainWorld::ExportPropInstanceRef inst;
+        inst.name = prop.name;
+        inst.assetIndex = assetIdx;
+        for (int k = 0; k < 3; ++k) {
+            inst.pos[k] = prop.pos[k];
+            inst.rotDeg[k] = prop.rot[k];
+            inst.scale[k] = prop.scale[k];
+        }
+        outInstances.push_back(std::move(inst));
+    }
+
+    // Include Road Spline ribbons in Scene Export when roads exist
+    if (!m_roads.empty()) {
+        terrain::TerrainWorld::ExportSubMeshData roadMesh;
+        roadMesh.name = "RoadNetwork";
+        roadMesh.baseColor[0] = 0.22f; roadMesh.baseColor[1] = 0.23f; roadMesh.baseColor[2] = 0.26f; roadMesh.baseColor[3] = 1.0f;
+        for (const auto& road : m_roads) {
+            if (road.points.size() < 2) continue;
+            auto dense = terrain::TerrainWorld::SampleCatmullRomSpline(road.points, 12);
+            if (dense.size() < 2) continue;
+            float halfW = std::clamp(road.widthMeters, 2.0f, 40.0f) * 0.5f;
+            uint32_t vBase = static_cast<uint32_t>(roadMesh.positions.size() / 3);
+            for (size_t i = 0; i < dense.size(); ++i) {
+                float tx = (i + 1 < dense.size()) ? (dense[i + 1].x - dense[i].x) : (dense[i].x - dense[i - 1].x);
+                float tz = (i + 1 < dense.size()) ? (dense[i + 1].z - dense[i].z) : (dense[i].z - dense[i - 1].z);
+                float tl = std::sqrt(tx * tx + tz * tz);
+                if (tl < 1e-4f) { tx = 1.0f; tz = 0.0f; tl = 1.0f; }
+                float rx = -tz / tl, rz = tx / tl;
+                float lx = dense[i].x - rx * halfW, lz = dense[i].z - rz * halfW;
+                float rpx = dense[i].x + rx * halfW, rpz = dense[i].z + rz * halfW;
+                float ly = m_terrain.GetHeightAt(lx, lz) + 0.22f;
+                float ry = m_terrain.GetHeightAt(rpx, rpz) + 0.22f;
+                float uStep = static_cast<float>(i) * 0.25f;
+
+                roadMesh.positions.push_back(lx); roadMesh.positions.push_back(ly); roadMesh.positions.push_back(lz);
+                roadMesh.normals.push_back(0.0f); roadMesh.normals.push_back(1.0f); roadMesh.normals.push_back(0.0f);
+                roadMesh.uvs.push_back(0.0f); roadMesh.uvs.push_back(uStep);
+                roadMesh.colors.push_back(0.22f); roadMesh.colors.push_back(0.23f); roadMesh.colors.push_back(0.26f); roadMesh.colors.push_back(1.0f);
+
+                roadMesh.positions.push_back(rpx); roadMesh.positions.push_back(ry); roadMesh.positions.push_back(rpz);
+                roadMesh.normals.push_back(0.0f); roadMesh.normals.push_back(1.0f); roadMesh.normals.push_back(0.0f);
+                roadMesh.uvs.push_back(1.0f); roadMesh.uvs.push_back(uStep);
+                roadMesh.colors.push_back(0.22f); roadMesh.colors.push_back(0.23f); roadMesh.colors.push_back(0.26f); roadMesh.colors.push_back(1.0f);
+
+                if (i + 1 < dense.size()) {
+                    uint32_t row0 = vBase + static_cast<uint32_t>(i * 2);
+                    uint32_t row1 = row0 + 2;
+                    roadMesh.indices.push_back(row0); roadMesh.indices.push_back(row1); roadMesh.indices.push_back(row0 + 1);
+                    roadMesh.indices.push_back(row0 + 1); roadMesh.indices.push_back(row1); roadMesh.indices.push_back(row1 + 1);
+                }
+            }
+        }
+        if (!roadMesh.positions.empty() && !roadMesh.indices.empty()) {
+            int32_t rIdx = static_cast<int32_t>(outAssets.size());
+            outAssets.push_back(std::move(roadMesh));
+            terrain::TerrainWorld::ExportPropInstanceRef rInst;
+            rInst.name = "RoadNetwork";
+            rInst.assetIndex = rIdx;
+            outInstances.push_back(std::move(rInst));
+        }
+    }
+}
+
 bool MapEditorRuntime::ExportTerrainObj(const std::string& path, int32_t lodStep, bool includeVertexColors) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    return m_terrain.ExportTerrainObj(path, lodStep, includeVertexColors);
+    std::vector<terrain::TerrainWorld::ExportSubMeshData> assets;
+    std::vector<terrain::TerrainWorld::ExportPropInstanceRef> instances;
+    BuildSceneExportPayloadLocked(assets, instances);
+    return m_terrain.ExportSceneObj(path, lodStep, includeVertexColors, assets, instances);
 }
 
 bool MapEditorRuntime::ExportTerrainGlb(const std::string& path, int32_t lodStep, bool includeVertexColors) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    return m_terrain.ExportTerrainGlb(path, lodStep, includeVertexColors);
+    std::vector<terrain::TerrainWorld::ExportSubMeshData> assets;
+    std::vector<terrain::TerrainWorld::ExportPropInstanceRef> instances;
+    BuildSceneExportPayloadLocked(assets, instances);
+    return m_terrain.ExportSceneGlb(path, lodStep, includeVertexColors, assets, instances);
 }
 
 void MapEditorRuntime::SetScatterSettings(const std::vector<std::string>& assetIds, float density,

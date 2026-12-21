@@ -482,7 +482,7 @@ fun InspectorGlassDock(
     onDeleteGroup: () -> Unit = {},
     onClearSelection: () -> Unit = {},
     onTransformUpdate: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
-    onAnimChange: (animIdx: Int, playing: Boolean, loop: Boolean, resetTime: Boolean) -> Unit,
+    onAnimChange: (animIdx: Int, playing: Boolean, loop: Boolean, timeSec: Float) -> Unit,
     onDeleteProp: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -932,7 +932,7 @@ private fun SelectedObjectInspectorSection(
     onToggleLocked: () -> Unit,
     onDuplicateProp: () -> Unit,
     onTransformUpdate: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
-    onAnimChange: (animIdx: Int, playing: Boolean, loop: Boolean, resetTime: Boolean) -> Unit,
+    onAnimChange: (animIdx: Int, playing: Boolean, loop: Boolean, timeSec: Float) -> Unit,
     onDelete: () -> Unit
 ) {
     val animCount = remember(prop.assetId) { NativeBridge.mapGetModelAnimCount(prop.assetId) }
@@ -940,6 +940,10 @@ private fun SelectedObjectInspectorSection(
         (0 until animCount).map { idx ->
             NativeBridge.mapGetModelAnimName(prop.assetId, idx).ifBlank { "Clip $idx" }
         }
+    }
+    val animDuration = remember(prop.assetId, prop.animIndex, animCount) {
+        if (animCount > 0) NativeBridge.mapGetModelAnimDuration(prop.assetId, prop.animIndex).coerceAtLeast(0.1f)
+        else 1.0f
     }
     val texCount = remember(prop.assetId) { NativeBridge.mapGetModelTextureCount(prop.assetId) }
 
@@ -1058,10 +1062,21 @@ private fun SelectedObjectInspectorSection(
             }
         )
 
-        // Animation Preview Section (if glb has clips)
+        // Animation Preview Section (Play / Pause / Timeline Scrub)
         if (animCount > 0) {
             HorizontalDivider(color = GodotHudColors.BorderSubtle)
-            Text("Animation ($animCount clips)", color = GodotHudColors.CyanGlow, fontWeight = FontWeight.SemiBold, fontSize = 10.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Animation ($animCount clips)", color = GodotHudColors.CyanGlow, fontWeight = FontWeight.SemiBold, fontSize = 10.sp)
+                Text(
+                    text = "${"%.2f".format(prop.animTime.coerceIn(0f, animDuration))}s / ${"%.2f".format(animDuration)}s",
+                    color = GodotHudColors.TextMuted,
+                    fontSize = 9.sp
+                )
+            }
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1069,19 +1084,25 @@ private fun SelectedObjectInspectorSection(
                 animNames.forEachIndexed { idx, clipName ->
                     FilterChip(
                         selected = prop.animIndex == idx,
-                        onClick = { onAnimChange(idx, prop.animPlaying, prop.animLoop, true) },
+                        onClick = { onAnimChange(idx, prop.animPlaying, prop.animLoop, 0.0f) },
                         label = { Text(clipName, fontSize = 9.sp) },
                         modifier = Modifier.height(24.dp)
                     )
                 }
             }
+            Slider(
+                value = prop.animTime.coerceIn(0f, animDuration),
+                onValueChange = { t -> onAnimChange(prop.animIndex, false, prop.animLoop, t) },
+                valueRange = 0f..animDuration,
+                modifier = Modifier.fillMaxWidth().height(24.dp)
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = { onAnimChange(prop.animIndex, !prop.animPlaying, prop.animLoop, false) },
+                    onClick = { onAnimChange(prop.animIndex, !prop.animPlaying, prop.animLoop, -1.0f) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (prop.animPlaying) GodotHudColors.WarningAmber else GodotHudColors.SuccessGreen
                     ),
@@ -1098,14 +1119,14 @@ private fun SelectedObjectInspectorSection(
                     Text(if (prop.animPlaying) "Pause" else "Play", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 IconButton(
-                    onClick = { onAnimChange(prop.animIndex, prop.animPlaying, prop.animLoop, true) },
+                    onClick = { onAnimChange(prop.animIndex, prop.animPlaying, prop.animLoop, 0.0f) },
                     modifier = Modifier.size(26.dp)
                 ) {
                     Icon(Icons.Default.Replay, "Reset Anim", tint = GodotHudColors.TextPrimary, modifier = Modifier.size(15.dp))
                 }
                 FilterChip(
                     selected = prop.animLoop,
-                    onClick = { onAnimChange(prop.animIndex, prop.animPlaying, !prop.animLoop, false) },
+                    onClick = { onAnimChange(prop.animIndex, prop.animPlaying, !prop.animLoop, -1.0f) },
                     label = { Text("Loop", fontSize = 9.sp) },
                     modifier = Modifier.height(24.dp)
                 )

@@ -252,10 +252,15 @@ fun MeshExportDialog(
         onDismissRequest = onDismiss,
         containerColor = theme.panel,
         title = {
-            Text("Export Terrain Mesh (.GLB / .OBJ)", color = theme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text("Export Complete Scene (.GLB / .OBJ)", color = theme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Includes sculpted terrain, splat vertex colors, road ribbons & placed 3D objects.",
+                    color = theme.onSurfaceMuted,
+                    fontSize = 11.sp
+                )
                 Text("Format", color = theme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(

@@ -1352,7 +1352,70 @@ void TerrainWorld::SampleGlobalSplatWeights(int32_t gx, int32_t gz, std::array<u
     };
 }
 
+namespace {
+
+std::string EscapeJsonExportName(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 4);
+    for (char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (static_cast<unsigned char>(c) >= 0x20) out.push_back(c);
+    }
+    return out;
+}
+
+void ComposeExportEulerMat3(const float rotDeg[3], const float scale[3], float outM[9]) {
+    constexpr float kDeg = 3.1415926535f / 180.0f;
+    float rx = rotDeg[0] * kDeg, ry = rotDeg[1] * kDeg, rz = rotDeg[2] * kDeg;
+    float cx = std::cos(rx), sx = std::sin(rx);
+    float cy = std::cos(ry), sy = std::sin(ry);
+    float cz = std::cos(rz), sz = std::sin(rz);
+    // Matches ComposeEulerTRS column-major 3x3 (Ry * Rx * Rz * S)
+    outM[0] = (cy * cz + sy * sx * sz) * scale[0];
+    outM[1] = (cx * sz) * scale[0];
+    outM[2] = (-sy * cz + cy * sx * sz) * scale[0];
+    outM[3] = (-cy * sz + sy * sx * cz) * scale[1];
+    outM[4] = (cx * cz) * scale[1];
+    outM[5] = (sy * sz + cy * sx * cz) * scale[1];
+    outM[6] = (sy * cx) * scale[2];
+    outM[7] = (-sx) * scale[2];
+    outM[8] = (cy * cx) * scale[2];
+}
+
+void EulerDegToQuatXYZW(const float rotDeg[3], float outQ[4]) {
+    constexpr float kHalfDeg = 0.5f * 3.1415926535f / 180.0f;
+    float hx = rotDeg[0] * kHalfDeg, hy = rotDeg[1] * kHalfDeg, hz = rotDeg[2] * kHalfDeg;
+    float sx = std::sin(hx), cx = std::cos(hx);
+    float sy = std::sin(hy), cy = std::cos(hy);
+    float sz = std::sin(hz), cz = std::cos(hz);
+    // Multiply Qy * (Qx * Qz)
+    float tx = sx * cz, ty = sx * sz, tz = cx * sz, tw = cx * cz;
+    outQ[0] = cy * tx + sy * tz;
+    outQ[1] = cy * ty + sy * tw;
+    outQ[2] = cy * tz - sy * tx;
+    outQ[3] = cy * tw - sy * ty;
+    float len = std::sqrt(outQ[0]*outQ[0] + outQ[1]*outQ[1] + outQ[2]*outQ[2] + outQ[3]*outQ[3]);
+    if (len > 1e-6f) {
+        outQ[0] /= len; outQ[1] /= len; outQ[2] /= len; outQ[3] /= len;
+    } else {
+        outQ[0] = outQ[1] = outQ[2] = 0.0f; outQ[3] = 1.0f;
+    }
+}
+
+} // namespace
+
 bool TerrainWorld::ExportTerrainObj(const std::string& filePath, int32_t lodStep, bool includeVertexColors) const {
+    return ExportSceneObj(filePath, lodStep, includeVertexColors, {}, {});
+}
+
+bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep, bool includeVertexColors) const {
+    return ExportSceneGlb(filePath, lodStep, includeVertexColors, {}, {});
+}
+
+bool TerrainWorld::ExportSceneObj(const std::string& filePath, int32_t lodStep, bool includeVertexColors,
+                                  const std::vector<ExportSubMeshData>& extraAssets,
+                                  const std::vector<ExportPropInstanceRef>& propInstances) const {
     if (filePath.empty()) return false;
     std::ofstream out(filePath, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return false;
@@ -1369,7 +1432,7 @@ bool TerrainWorld::ExportTerrainObj(const std::string& filePath, int32_t lodStep
     float worldSize = GetWorldSizeMeters();
     float spacing = worldSize / static_cast<float>(totalSteps);
 
-    out << "# QivForge Terrain Mesh Export\n";
+    out << "# QivForge Complete Scene Export\n";
     out << "# Size: " << worldSize << "m x " << worldSize << "m, Grid: " << gridW << "x" << gridW << "\n";
     out << "o QivForgeTerrain\n";
     out << std::fixed << std::setprecision(4);
@@ -1442,11 +1505,74 @@ bool TerrainWorld::ExportTerrainObj(const std::string& filePath, int32_t lodStep
         }
     }
 
+    // Stream placed props into world space (no intermediate full-scene allocation)
+    uint64_t objVertBase = static_cast<uint64_t>(gridW) * static_cast<uint64_t>(gridW);
+    for (const auto& inst : propInstances) {
+        if (inst.assetIndex < 0 || static_cast<size_t>(inst.assetIndex) >= extraAssets.size()) continue;
+        const auto& asset = extraAssets[static_cast<size_t>(inst.assetIndex)];
+        size_t vc = asset.positions.size() / 3;
+        size_t tc = asset.indices.size() / 3;
+        if (vc == 0 || tc == 0) continue;
+
+        float m[9];
+        ComposeExportEulerMat3(inst.rotDeg, inst.scale, m);
+        out << "o " << (inst.name.empty() ? asset.name : inst.name) << "\n";
+
+        bool hasColors = (asset.colors.size() == vc * 4);
+        bool hasNorms = (asset.normals.size() == vc * 3);
+        bool hasUvs = (asset.uvs.size() == vc * 2);
+
+        for (size_t i = 0; i < vc; ++i) {
+            float lx = asset.positions[i * 3 + 0];
+            float ly = asset.positions[i * 3 + 1];
+            float lz = asset.positions[i * 3 + 2];
+            float wx = inst.pos[0] + m[0] * lx + m[3] * ly + m[6] * lz;
+            float wy = inst.pos[1] + m[1] * lx + m[4] * ly + m[7] * lz;
+            float wz = inst.pos[2] + m[2] * lx + m[5] * ly + m[8] * lz;
+            if (includeVertexColors) {
+                float cr = hasColors ? asset.colors[i * 4 + 0] : asset.baseColor[0];
+                float cg = hasColors ? asset.colors[i * 4 + 1] : asset.baseColor[1];
+                float cb = hasColors ? asset.colors[i * 4 + 2] : asset.baseColor[2];
+                out << "v " << wx << " " << wy << " " << wz << " " << cr << " " << cg << " " << cb << "\n";
+            } else {
+                out << "v " << wx << " " << wy << " " << wz << "\n";
+            }
+        }
+        for (size_t i = 0; i < vc; ++i) {
+            float u = hasUvs ? asset.uvs[i * 2 + 0] : 0.0f;
+            float v = hasUvs ? asset.uvs[i * 2 + 1] : 0.0f;
+            out << "vt " << u << " " << v << "\n";
+        }
+        for (size_t i = 0; i < vc; ++i) {
+            float nx = hasNorms ? asset.normals[i * 3 + 0] : 0.0f;
+            float ny = hasNorms ? asset.normals[i * 3 + 1] : 1.0f;
+            float nz = hasNorms ? asset.normals[i * 3 + 2] : 0.0f;
+            float wnx = m[0] * nx + m[3] * ny + m[6] * nz;
+            float wny = m[1] * nx + m[4] * ny + m[7] * nz;
+            float wnz = m[2] * nx + m[5] * ny + m[8] * nz;
+            float nl = std::sqrt(wnx * wnx + wny * wny + wnz * wnz);
+            if (nl > 1e-5f) { wnx /= nl; wny /= nl; wnz /= nl; }
+            else { wnx = 0.0f; wny = 1.0f; wnz = 0.0f; }
+            out << "vn " << wnx << " " << wny << " " << wnz << "\n";
+        }
+        for (size_t t = 0; t < tc; ++t) {
+            uint64_t a = objVertBase + asset.indices[t * 3 + 0] + 1;
+            uint64_t b = objVertBase + asset.indices[t * 3 + 1] + 1;
+            uint64_t c = objVertBase + asset.indices[t * 3 + 2] + 1;
+            out << "f " << a << "/" << a << "/" << a << " "
+                << b << "/" << b << "/" << b << " "
+                << c << "/" << c << "/" << c << "\n";
+        }
+        objVertBase += vc;
+    }
+
     out.flush();
     return out.good();
 }
 
-bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep, bool includeVertexColors) const {
+bool TerrainWorld::ExportSceneGlb(const std::string& filePath, int32_t lodStep, bool includeVertexColors,
+                                  const std::vector<ExportSubMeshData>& extraAssets,
+                                  const std::vector<ExportPropInstanceRef>& propInstances) const {
     if (filePath.empty()) return false;
     std::ofstream out(filePath, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return false;
@@ -1465,7 +1591,6 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
     float worldSize = GetWorldSizeMeters();
     float spacing = worldSize / static_cast<float>(totalSteps);
 
-    // Quick pass for min/max Y bounds required by glTF 2.0 spec
     float minY = 1e9f;
     float maxY = -1e9f;
     for (int32_t gz = 0; gz <= totalSteps; gz += lodStep) {
@@ -1476,6 +1601,18 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
         }
     }
     if (minY > maxY) { minY = 0.0f; maxY = 0.0f; }
+
+    struct GlbAssetLayout {
+        uint32_t vc = 0, ic = 0;
+        uint32_t posOff = 0, posLen = 0;
+        uint32_t normOff = 0, normLen = 0;
+        uint32_t uvOff = 0, uvLen = 0;
+        uint32_t colOff = 0, colLen = 0;
+        uint32_t idxOff = 0, idxLen = 0;
+        float mn[3] = {0, 0, 0};
+        float mx[3] = {0, 0, 0};
+        bool valid = false;
+    };
 
     uint32_t posBytes = vertexCount * 12u;
     uint32_t normBytes = vertexCount * 12u;
@@ -1488,67 +1625,187 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
     uint32_t uvOffset = normOffset + normBytes;
     uint32_t colorOffset = uvOffset + uvBytes;
     uint32_t idxOffset = colorOffset + colorBytes;
-    uint32_t binLen = idxOffset + idxBytes;
+    uint32_t cursor = idxOffset + idxBytes;
+
+    std::vector<GlbAssetLayout> layouts(extraAssets.size());
+    std::vector<size_t> validAssetIndices;
+    for (size_t a = 0; a < extraAssets.size(); ++a) {
+        const auto& ea = extraAssets[a];
+        uint32_t vc = static_cast<uint32_t>(ea.positions.size() / 3);
+        uint32_t ic = static_cast<uint32_t>(ea.indices.size());
+        if (vc == 0 || ic == 0) continue;
+
+        auto& lay = layouts[a];
+        lay.vc = vc;
+        lay.ic = ic;
+        lay.mn[0] = lay.mn[1] = lay.mn[2] = 1e9f;
+        lay.mx[0] = lay.mx[1] = lay.mx[2] = -1e9f;
+        for (uint32_t i = 0; i < vc; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                float v = ea.positions[i * 3 + c];
+                lay.mn[c] = std::min(lay.mn[c], v);
+                lay.mx[c] = std::max(lay.mx[c], v);
+            }
+        }
+        lay.posLen = vc * 12u;
+        lay.normLen = vc * 12u;
+        lay.uvLen = vc * 8u;
+        lay.colLen = includeVertexColors ? (vc * 16u) : 0u;
+        lay.idxLen = ic * 4u;
+
+        lay.posOff = cursor; cursor += lay.posLen;
+        lay.normOff = cursor; cursor += lay.normLen;
+        lay.uvOff = cursor; cursor += lay.uvLen;
+        lay.colOff = cursor; cursor += lay.colLen;
+        lay.idxOff = cursor; cursor += lay.idxLen;
+        lay.valid = true;
+        validAssetIndices.push_back(a);
+    }
+
+    uint32_t binLen = cursor;
+
+    // Map valid asset index -> glTF mesh/material index (1..validAssetIndices.size())
+    std::vector<int32_t> assetToMeshIdx(extraAssets.size(), -1);
+    for (size_t k = 0; k < validAssetIndices.size(); ++k) {
+        assetToMeshIdx[validAssetIndices[k]] = static_cast<int32_t>(1 + k);
+    }
+
+    struct ViewSpec { uint32_t off, len, target; };
+    struct AccSpec {
+        uint32_t bv, compType, count;
+        std::string type;
+        bool hasMinMax = false;
+        float mn[3] = {0, 0, 0};
+        float mx[3] = {0, 0, 0};
+    };
+    std::vector<ViewSpec> bufferViews;
+    std::vector<AccSpec> accessors;
+
+    auto addAttr = [&](uint32_t off, uint32_t len, uint32_t target,
+                       uint32_t compType, uint32_t count, const char* type,
+                       bool hasMinMax = false, const float* mn = nullptr, const float* mx = nullptr) -> uint32_t {
+        uint32_t bvIdx = static_cast<uint32_t>(bufferViews.size());
+        bufferViews.push_back({off, len, target});
+        uint32_t accIdx = static_cast<uint32_t>(accessors.size());
+        AccSpec a;
+        a.bv = bvIdx; a.compType = compType; a.count = count; a.type = type;
+        a.hasMinMax = hasMinMax;
+        if (hasMinMax && mn && mx) {
+            for (int i = 0; i < 3; ++i) { a.mn[i] = mn[i]; a.mx[i] = mx[i]; }
+        }
+        accessors.push_back(std::move(a));
+        return accIdx;
+    };
+
+    float tMin[3] = {0.0f, minY, 0.0f};
+    float tMax[3] = {worldSize, maxY, worldSize};
+    uint32_t tPosAcc = addAttr(posOffset, posBytes, 34962u, 5126u, vertexCount, "VEC3", true, tMin, tMax);
+    uint32_t tNrmAcc = addAttr(normOffset, normBytes, 34962u, 5126u, vertexCount, "VEC3");
+    uint32_t tUvAcc  = addAttr(uvOffset, uvBytes, 34962u, 5126u, vertexCount, "VEC2");
+    uint32_t tColAcc = includeVertexColors ? addAttr(colorOffset, colorBytes, 34962u, 5126u, vertexCount, "VEC4") : 0u;
+    uint32_t tIdxAcc = addAttr(idxOffset, idxBytes, 34963u, 5125u, indexCount, "SCALAR");
+
+    struct MeshSpec {
+        std::string name;
+        int32_t materialIdx = 0;
+        uint32_t posA, nrmA, uvA, colA, idxA;
+    };
+    std::vector<MeshSpec> meshes;
+    meshes.push_back({"TerrainMesh", 0, tPosAcc, tNrmAcc, tUvAcc, tColAcc, tIdxAcc});
+
+    for (size_t k = 0; k < validAssetIndices.size(); ++k) {
+        size_t a = validAssetIndices[k];
+        const auto& lay = layouts[a];
+        uint32_t pA = addAttr(lay.posOff, lay.posLen, 34962u, 5126u, lay.vc, "VEC3", true, lay.mn, lay.mx);
+        uint32_t nA = addAttr(lay.normOff, lay.normLen, 34962u, 5126u, lay.vc, "VEC3");
+        uint32_t uA = addAttr(lay.uvOff, lay.uvLen, 34962u, 5126u, lay.vc, "VEC2");
+        uint32_t cA = includeVertexColors ? addAttr(lay.colOff, lay.colLen, 34962u, 5126u, lay.vc, "VEC4") : 0u;
+        uint32_t iA = addAttr(lay.idxOff, lay.idxLen, 34963u, 5125u, lay.ic, "SCALAR");
+        meshes.push_back({EscapeJsonExportName(extraAssets[a].name), static_cast<int32_t>(1 + k), pA, nA, uA, cA, iA});
+    }
+
+    // Collect valid prop nodes
+    std::vector<const ExportPropInstanceRef*> validProps;
+    for (const auto& inst : propInstances) {
+        if (inst.assetIndex >= 0 && static_cast<size_t>(inst.assetIndex) < assetToMeshIdx.size() &&
+            assetToMeshIdx[static_cast<size_t>(inst.assetIndex)] >= 0) {
+            validProps.push_back(&inst);
+        }
+    }
 
     std::ostringstream json;
     json << std::fixed << std::setprecision(4);
     json << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"QivForge Map Editor\"},"
-         << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
-         << "\"nodes\":[{\"mesh\":0,\"name\":\"QivForgeTerrain\"}],"
-         << "\"materials\":[{\"name\":\"TerrainPbr\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0.0,\"roughnessFactor\":0.88}}],"
-         << "\"meshes\":[{\"name\":\"TerrainMesh\",\"primitives\":[{\"attributes\":{"
-         << "\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2";
-    if (includeVertexColors) {
-        json << ",\"COLOR_0\":3";
+         << "\"scene\":0,\"scenes\":[{\"nodes\":[0";
+    for (size_t i = 0; i < validProps.size(); ++i) {
+        json << "," << (1 + i);
     }
-    uint32_t idxAccessor = includeVertexColors ? 4u : 3u;
-    json << "},\"indices\":" << idxAccessor << ",\"material\":0}]}],"
-         << "\"buffers\":[{\"byteLength\":" << binLen << "}],"
-         << "\"bufferViews\":["
-         << "{\"buffer\":0,\"byteOffset\":" << posOffset << ",\"byteLength\":" << posBytes << ",\"target\":34962},"
-         << "{\"buffer\":0,\"byteOffset\":" << normOffset << ",\"byteLength\":" << normBytes << ",\"target\":34962},"
-         << "{\"buffer\":0,\"byteOffset\":" << uvOffset << ",\"byteLength\":" << uvBytes << ",\"target\":34962}";
-    if (includeVertexColors) {
-        json << ",{\"buffer\":0,\"byteOffset\":" << colorOffset << ",\"byteLength\":" << colorBytes << ",\"target\":34962}";
+    json << "]}],\"nodes\":[{\"mesh\":0,\"name\":\"QivForgeTerrain\"}";
+    for (const auto* inst : validProps) {
+        int32_t mIdx = assetToMeshIdx[static_cast<size_t>(inst->assetIndex)];
+        float q[4];
+        EulerDegToQuatXYZW(inst->rotDeg, q);
+        std::string nodeName = inst->name.empty() ? ("Prop_" + std::to_string(mIdx)) : EscapeJsonExportName(inst->name);
+        json << ",{\"mesh\":" << mIdx
+             << ",\"name\":\"" << nodeName << "\""
+             << ",\"translation\":[" << inst->pos[0] << "," << inst->pos[1] << "," << inst->pos[2] << "]"
+             << ",\"rotation\":[" << q[0] << "," << q[1] << "," << q[2] << "," << q[3] << "]"
+             << ",\"scale\":[" << inst->scale[0] << "," << inst->scale[1] << "," << inst->scale[2] << "]}";
     }
-    json << ",{\"buffer\":0,\"byteOffset\":" << idxOffset << ",\"byteLength\":" << idxBytes << ",\"target\":34963}],"
-         << "\"accessors\":["
-         << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << vertexCount << ",\"type\":\"VEC3\","
-         << "\"min\":[0," << minY << ",0],\"max\":[" << worldSize << "," << maxY << "," << worldSize << "]},"
-         << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << vertexCount << ",\"type\":\"VEC3\"},"
-         << "{\"bufferView\":2,\"componentType\":5126,\"count\":" << vertexCount << ",\"type\":\"VEC2\"}";
-    if (includeVertexColors) {
-        json << ",{\"bufferView\":3,\"componentType\":5126,\"count\":" << vertexCount << ",\"type\":\"VEC4\"}";
+    json << "],\"materials\":[{\"name\":\"TerrainPbr\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0.0,\"roughnessFactor\":0.88}}";
+    for (size_t k = 0; k < validAssetIndices.size(); ++k) {
+        const auto& ea = extraAssets[validAssetIndices[k]];
+        json << ",{\"name\":\"" << EscapeJsonExportName(ea.name) << "_Mat\",\"pbrMetallicRoughness\":{"
+             << "\"baseColorFactor\":[" << ea.baseColor[0] << "," << ea.baseColor[1] << "," << ea.baseColor[2] << "," << ea.baseColor[3] << "],"
+             << "\"metallicFactor\":0.0,\"roughnessFactor\":0.75}}";
     }
-    json << ",{\"bufferView\":" << idxAccessor << ",\"componentType\":5125,\"count\":" << indexCount << ",\"type\":\"SCALAR\"}]}";
+    json << "],\"meshes\":[";
+    for (size_t m = 0; m < meshes.size(); ++m) {
+        if (m > 0) json << ",";
+        const auto& ms = meshes[m];
+        json << "{\"name\":\"" << ms.name << "\",\"primitives\":[{\"attributes\":{"
+             << "\"POSITION\":" << ms.posA << ",\"NORMAL\":" << ms.nrmA << ",\"TEXCOORD_0\":" << ms.uvA;
+        if (includeVertexColors) json << ",\"COLOR_0\":" << ms.colA;
+        json << "},\"indices\":" << ms.idxA << ",\"material\":" << ms.materialIdx << "}]}";
+    }
+    json << "],\"buffers\":[{\"byteLength\":" << binLen << "}],\"bufferViews\":[";
+    for (size_t i = 0; i < bufferViews.size(); ++i) {
+        if (i > 0) json << ",";
+        json << "{\"buffer\":0,\"byteOffset\":" << bufferViews[i].off
+             << ",\"byteLength\":" << bufferViews[i].len
+             << ",\"target\":" << bufferViews[i].target << "}";
+    }
+    json << "],\"accessors\":[";
+    for (size_t i = 0; i < accessors.size(); ++i) {
+        if (i > 0) json << ",";
+        const auto& ac = accessors[i];
+        json << "{\"bufferView\":" << ac.bv << ",\"componentType\":" << ac.compType
+             << ",\"count\":" << ac.count << ",\"type\":\"" << ac.type << "\"";
+        if (ac.hasMinMax) {
+            json << ",\"min\":[" << ac.mn[0] << "," << ac.mn[1] << "," << ac.mn[2] << "]"
+                 << ",\"max\":[" << ac.mx[0] << "," << ac.mx[1] << "," << ac.mx[2] << "]";
+        }
+        json << "}";
+    }
+    json << "]}";
 
     std::string jsonStr = json.str();
-    while ((jsonStr.size() % 4) != 0) {
-        jsonStr.push_back(' ');
-    }
+    while ((jsonStr.size() % 4) != 0) jsonStr.push_back(' ');
 
     uint32_t jsonLen = static_cast<uint32_t>(jsonStr.size());
     uint32_t totalLen = 12u + 8u + jsonLen + 8u + binLen;
 
-    auto writeU32 = [&](uint32_t v) {
-        out.write(reinterpret_cast<const char*>(&v), 4);
-    };
-
-    // GLB Header
-    writeU32(0x46546C67u); // "glTF"
+    auto writeU32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+    writeU32(0x46546C67u);
     writeU32(2u);
     writeU32(totalLen);
-
-    // JSON Chunk
     writeU32(jsonLen);
-    writeU32(0x4E4F534Au); // "JSON"
+    writeU32(0x4E4F534Au);
     out.write(jsonStr.data(), jsonLen);
-
-    // BIN Chunk Header
     writeU32(binLen);
-    writeU32(0x004E4942u); // "BIN\0"
+    writeU32(0x004E4942u);
 
-    // Stream Position buffer
+    // 1. Stream Terrain BIN data row-by-row (low-RAM footprint)
     std::vector<float> rowBuf;
     rowBuf.reserve(static_cast<size_t>(gridW) * 4);
 
@@ -1562,7 +1819,6 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
         out.write(reinterpret_cast<const char*>(rowBuf.data()), rowBuf.size() * sizeof(float));
     }
 
-    // Stream Normal buffer
     for (int32_t gz = 0; gz <= totalSteps; gz += lodStep) {
         rowBuf.clear();
         for (int32_t gx = 0; gx <= totalSteps; gx += lodStep) {
@@ -1584,19 +1840,16 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
         out.write(reinterpret_cast<const char*>(rowBuf.data()), rowBuf.size() * sizeof(float));
     }
 
-    // Stream UV buffer
     for (int32_t gz = 0; gz <= totalSteps; gz += lodStep) {
         rowBuf.clear();
         float v = static_cast<float>(gz) / static_cast<float>(totalSteps);
         for (int32_t gx = 0; gx <= totalSteps; gx += lodStep) {
-            float u = static_cast<float>(gx) / static_cast<float>(totalSteps);
-            rowBuf.push_back(u);
+            rowBuf.push_back(static_cast<float>(gx) / static_cast<float>(totalSteps));
             rowBuf.push_back(v);
         }
         out.write(reinterpret_cast<const char*>(rowBuf.data()), rowBuf.size() * sizeof(float));
     }
 
-    // Stream Color buffer
     if (includeVertexColors) {
         static constexpr float kColors[4][3] = {
             {0.28f, 0.56f, 0.22f},
@@ -1620,7 +1873,6 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
         }
     }
 
-    // Stream Indices buffer
     std::vector<uint32_t> idxRow;
     idxRow.reserve(static_cast<size_t>(gridW - 1) * 6);
     for (int32_t row = 0; row < gridW - 1; ++row) {
@@ -1634,6 +1886,49 @@ bool TerrainWorld::ExportTerrainGlb(const std::string& filePath, int32_t lodStep
             idxRow.push_back(tr); idxRow.push_back(bl); idxRow.push_back(br);
         }
         out.write(reinterpret_cast<const char*>(idxRow.data()), idxRow.size() * sizeof(uint32_t));
+    }
+
+    // 2. Append placed asset BIN payloads sequentially in exact layout order
+    std::vector<float> tmpBuf;
+    for (size_t a : validAssetIndices) {
+        const auto& ea = extraAssets[a];
+        const auto& lay = layouts[a];
+
+        out.write(reinterpret_cast<const char*>(ea.positions.data()), lay.posLen);
+
+        if (ea.normals.size() == lay.vc * 3) {
+            out.write(reinterpret_cast<const char*>(ea.normals.data()), lay.normLen);
+        } else {
+            tmpBuf.resize(lay.vc * 3);
+            for (uint32_t i = 0; i < lay.vc; ++i) {
+                tmpBuf[i * 3 + 0] = 0.0f; tmpBuf[i * 3 + 1] = 1.0f; tmpBuf[i * 3 + 2] = 0.0f;
+            }
+            out.write(reinterpret_cast<const char*>(tmpBuf.data()), lay.normLen);
+        }
+
+        if (ea.uvs.size() == lay.vc * 2) {
+            out.write(reinterpret_cast<const char*>(ea.uvs.data()), lay.uvLen);
+        } else {
+            tmpBuf.assign(lay.vc * 2, 0.0f);
+            out.write(reinterpret_cast<const char*>(tmpBuf.data()), lay.uvLen);
+        }
+
+        if (includeVertexColors) {
+            if (ea.colors.size() == lay.vc * 4) {
+                out.write(reinterpret_cast<const char*>(ea.colors.data()), lay.colLen);
+            } else {
+                tmpBuf.resize(lay.vc * 4);
+                for (uint32_t i = 0; i < lay.vc; ++i) {
+                    tmpBuf[i * 4 + 0] = ea.baseColor[0];
+                    tmpBuf[i * 4 + 1] = ea.baseColor[1];
+                    tmpBuf[i * 4 + 2] = ea.baseColor[2];
+                    tmpBuf[i * 4 + 3] = ea.baseColor[3];
+                }
+                out.write(reinterpret_cast<const char*>(tmpBuf.data()), lay.colLen);
+            }
+        }
+
+        out.write(reinterpret_cast<const char*>(ea.indices.data()), lay.idxLen);
     }
 
     out.flush();

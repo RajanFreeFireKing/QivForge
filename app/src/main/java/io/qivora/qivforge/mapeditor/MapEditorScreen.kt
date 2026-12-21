@@ -382,6 +382,8 @@ fun MapEditorScreen(
             }
             if (isPreviewPlaying) {
                 walkPlayerPos = NativeBridge.mapGetWalkPlayerPos()
+            } else if (rightDockOpen && selectedPropId != 0 && propsList.any { it.id == selectedPropId && it.animPlaying }) {
+                propsList = MapLayoutSerializer.parsePropsJson(NativeBridge.mapGetPropsJson())
             }
             delay(250)
             ticks++
@@ -651,7 +653,7 @@ fun MapEditorScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isBusy = true
-            busyMessage = "Streaming terrain .${pendingExportFormat.uppercase()} mesh..."
+            busyMessage = "Streaming complete scene .${pendingExportFormat.uppercase()}..."
             val res = withContext(Dispatchers.IO) {
                 try {
                     val tmpFile = File(context.cacheDir, "qiv_export_mesh.${pendingExportFormat}")
@@ -1226,12 +1228,12 @@ fun MapEditorScreen(
                                     isDirty = true
                                     syncStateFromNative()
                                 },
-                                onAnimChange = { animIdx, playing, loop, resetTime ->
+                                onAnimChange = { animIdx, playing, loop, timeSec ->
                                     NativeBridge.mapSetSelectedPropAnim(
                                         animIdx = animIdx,
                                         playing = playing,
                                         loop = loop,
-                                        timeSec = if (resetTime) 0.0f else -1.0f
+                                        timeSec = timeSec
                                     )
                                     isDirty = true
                                     syncStateFromNative()
@@ -1546,7 +1548,7 @@ fun MapEditorScreen(
                 pendingExportLodStep = lodStep
                 pendingExportColors = includeColors
                 showExportModal = false
-                exportMeshLauncher.launch("qivforge_terrain_${worldSizeMeters.toInt()}m.$fmt")
+                exportMeshLauncher.launch("qivforge_scene_${worldSizeMeters.toInt()}m.$fmt")
             },
             onDismiss = { showExportModal = false }
         )
@@ -1556,10 +1558,10 @@ fun MapEditorScreen(
         AlertDialog(
             onDismissRequest = { showRecoveryDialog = false },
             containerColor = GodotHudColors.CharcoalSurface,
-            title = { Text("Recover Auto-Saved Map?", color = GodotHudColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Last Auto-Save Restore Karein?", color = GodotHudColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "An auto-saved map layout was found on this device. Would you like to restore it or start fresh?",
+                    "An auto-saved scene backup (terrain, props, roads & water) was found on this device. Would you like to restore it or start fresh?",
                     color = GodotHudColors.TextMuted,
                     fontSize = 13.sp
                 )
