@@ -81,6 +81,21 @@ struct MapStatsSnapshot {
     uint32_t propCount = 0;
 };
 
+struct CompoundPrefabItem {
+    std::string assetId;
+    std::string name;
+    std::string category = "Props";
+    float relPos[3] = {0.0f, 0.0f, 0.0f};
+    float rot[3] = {0.0f, 0.0f, 0.0f};
+    float scale[3] = {1.0f, 1.0f, 1.0f};
+};
+
+struct CompoundPrefab {
+    std::string id;
+    std::string name;
+    std::vector<CompoundPrefabItem> items;
+};
+
 class MapEditorRuntime {
 public:
     static MapEditorRuntime& Instance();
@@ -168,6 +183,26 @@ public:
     bool SnapSelectedPropToTerrain();
     bool DeleteSelectedProp();
     bool SetSelectedPropAnimation(int32_t animIndex, bool playing, bool loop, float timeSec = -1.0f);
+
+    // Phase 2: Multi-Select, Snap/Align, Randomize, Group Copy-Paste & Prefabs
+    void SetPlacementOptions(bool randomRotScale, bool autoAlignSlope, bool multiSelectMode);
+    void GetPlacementOptions(bool& outRandomRotScale, bool& outAutoAlignSlope, bool& outMultiSelectMode) const;
+    void SelectPropsByIds(const std::vector<uint32_t>& ids);
+    bool TogglePropSelection(uint32_t propId);
+    uint32_t SelectPropsInScreenRect(float minNormX, float minNormY, float maxNormX, float maxNormY, bool additive);
+    void ClearPropSelection();
+    [[nodiscard]] std::vector<uint32_t> GetSelectedPropIds() const;
+    int32_t DuplicateSelectedGroup(float offsetX = 6.0f, float offsetZ = 6.0f);
+    int32_t DeleteSelectedGroup();
+    bool SnapSelectedPropsToTerrain(bool alignToSlope);
+    bool RotateSelectedGroupY(float deltaDeg);
+    bool ScaleSelectedGroup(float factor);
+    bool SaveSelectionAsPrefab(const std::string& prefabId, const std::string& prefabName);
+    int32_t PlacePrefabAt(const std::string& prefabId, float worldX, float worldZ);
+    [[nodiscard]] std::vector<CompoundPrefab> GetPrefabs() const;
+    void RestorePrefabs(const std::vector<CompoundPrefab>& prefabs);
+    bool DeletePrefab(const std::string& prefabId);
+
     [[nodiscard]] std::vector<PropInstance> GetAllProps();
     bool GetPropById(uint32_t propId, PropInstance& outProp);
     void ClearAllProps();
@@ -233,8 +268,10 @@ private:
     struct PropUndoEntry {
         std::vector<PropInstance> beforeProps;
         uint32_t beforeSelectedId = 0;
+        std::vector<uint32_t> beforeSelectedIds;
         std::vector<PropInstance> afterProps;
         uint32_t afterSelectedId = 0;
+        std::vector<uint32_t> afterSelectedIds;
     };
 
     struct UnifiedUndoRecord {
@@ -274,9 +311,23 @@ private:
     std::vector<PropInstance> m_props;
     uint32_t m_nextPropId = 1;
     uint32_t m_selectedPropId = 0;
+    std::vector<uint32_t> m_selectedIds;
     std::string m_activePlacementAsset = "house";
     std::vector<PropInstance> m_dragStartProps;
     uint32_t m_dragStartSelectedId = 0;
+    std::vector<uint32_t> m_dragStartSelectedIds;
+    std::vector<CompoundPrefab> m_prefabs;
+
+    // Phase 2 Placement, Gizmo & Multi-Select State
+    bool m_randomRotScaleOnPlace = false;
+    bool m_autoAlignToSlope = false;
+    bool m_multiSelectMode = false;
+    int32_t m_activeGizmoAxis = 0; // 0=NONE, 1=X, 2=Y, 3=Z
+    float m_gizmoPivot[3] = {0.0f, 0.0f, 0.0f};
+    float m_gizmoStartAxisT = 0.0f;
+    float m_gizmoDragDeltaX = 0.0f;
+    float m_gizmoDragDeltaY = 0.0f;
+    uint32_t m_rngState = 0x9E3779B9u;
 
     // Unified Undo / Redo Stacks
     std::vector<UnifiedUndoRecord> m_undoTimeline;
@@ -308,10 +359,20 @@ private:
                                     std::array<float, 16>& outViewProj) const;
     bool ScreenToWorldRayLocked(float normX, float normY,
                                 float outOrigin[3], float outDir[3]) const;
-    void RecordPropUndoLocked(std::vector<PropInstance> beforeProps, uint32_t beforeSel);
+    void RecordPropUndoLocked(std::vector<PropInstance> beforeProps, uint32_t beforeSel,
+                              std::vector<uint32_t> beforeSelIds);
     void PushTerrainUndoRecordLocked();
     static std::string InferCategoryForAsset(const std::string& assetId);
     float SnapValueIfEnabled(float v) const noexcept;
+    [[nodiscard]] bool IsPropSelectedLocked(uint32_t id) const noexcept;
+    void SetSingleSelectedIdLocked(uint32_t id);
+    void SanitizeSelectionLocked();
+    void ComputeTerrainNormalLocked(float x, float z, float outN[3]) const;
+    void AlignPropToTerrainNormalLocked(PropInstance& p) const;
+    bool ComputeSelectedGizmoPivotLocked(float outPivot[3], bool unlockedOnly = true) const;
+    void DrawTransformGizmoLocked(const float eye[3], const std::array<float, 16>& viewProj,
+                                  uint32_t& drawCalls);
+    float NextRand01Locked() noexcept;
 };
 
 } // namespace qivforge::mapeditor

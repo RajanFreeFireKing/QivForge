@@ -1,6 +1,7 @@
 package io.qivora.qivforge.mapeditor
 
 import android.opengl.GLSurfaceView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -12,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -23,12 +26,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import io.qivora.qivforge.engine.NativeBridge
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 
 @Composable
 fun MapGlViewport(
     lowRamSafeMode: Boolean,
     doubleTapFocusEnabled: Boolean = true,
+    marqueeBoxMode: Boolean = false,
     onInteractionFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -37,7 +43,9 @@ fun MapGlViewport(
     var viewportSize by remember { mutableStateOf(IntSize(1280, 720)) }
     val currentLowRam by rememberUpdatedState(lowRamSafeMode)
     val currentDoubleTapEnabled by rememberUpdatedState(doubleTapFocusEnabled)
+    val currentMarqueeMode by rememberUpdatedState(marqueeBoxMode)
     val currentOnFinish by rememberUpdatedState(onInteractionFinished)
+    var marqueeDragRect by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
 
     DisposableEffect(lifecycleOwner, glViewRef) {
         val observer = LifecycleEventObserver { _, event ->
@@ -76,7 +84,20 @@ fun MapGlViewport(
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
-                            if (!usedMultiTouch) {
+                            val activeRect = marqueeDragRect
+                            if (activeRect != null) {
+                                marqueeDragRect = null
+                                val w = viewportSize.width.coerceAtLeast(1).toFloat()
+                                val h = viewportSize.height.coerceAtLeast(1).toFloat()
+                                NativeBridge.mapSelectPropsInRect(
+                                    (min(activeRect.first.x, activeRect.second.x) / w).coerceIn(0f, 1f),
+                                    (min(activeRect.first.y, activeRect.second.y) / h).coerceIn(0f, 1f),
+                                    (kotlin.math.max(activeRect.first.x, activeRect.second.x) / w).coerceIn(0f, 1f),
+                                    (kotlin.math.max(activeRect.first.y, activeRect.second.y) / h).coerceIn(0f, 1f),
+                                    additive = true
+                                )
+                                currentOnFinish()
+                            } else if (!usedMultiTouch) {
                                 if (singleDragStarted) {
                                     NativeBridge.mapTouchUp()
                                     lastTapMs = 0L
@@ -113,6 +134,7 @@ fun MapGlViewport(
                         val h = viewportSize.height.coerceAtLeast(1).toFloat()
 
                         if (pressed.size >= 2) {
+                            marqueeDragRect = null
                             if (singleDragStarted) {
                                 NativeBridge.mapTouchUp()
                                 singleDragStarted = false
@@ -137,24 +159,33 @@ fun MapGlViewport(
 
                             if (!singleDragStarted && totalTravel > touchSlop) {
                                 singleDragStarted = true
-                                NativeBridge.mapTouchDown(
-                                    (downPos.x / w).coerceIn(0f, 1f),
-                                    (downPos.y / h).coerceIn(0f, 1f)
-                                )
+                                if (currentMarqueeMode) {
+                                    marqueeDragRect = downPos to curPos
+                                } else {
+                                    NativeBridge.mapTouchDown(
+                                        (downPos.x / w).coerceIn(0f, 1f),
+                                        (downPos.y / h).coerceIn(0f, 1f)
+                                    )
+                                }
                             }
 
                             if (singleDragStarted) {
-                                val now = System.nanoTime()
-                                val dt = ((now - lastTimeNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
-                                lastTimeNs = now
-                                NativeBridge.mapTouchMove(
-                                    (curPos.x / w).coerceIn(0f, 1f),
-                                    (curPos.y / h).coerceIn(0f, 1f),
-                                    dx / w,
-                                    dy / h,
-                                    dt
-                                )
-                                change.consume()
+                                if (currentMarqueeMode) {
+                                    marqueeDragRect = downPos to curPos
+                                    change.consume()
+                                } else {
+                                    val now = System.nanoTime()
+                                    val dt = ((now - lastTimeNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                                    lastTimeNs = now
+                                    NativeBridge.mapTouchMove(
+                                        (curPos.x / w).coerceIn(0f, 1f),
+                                        (curPos.y / h).coerceIn(0f, 1f),
+                                        dx / w,
+                                        dy / h,
+                                        dt
+                                    )
+                                    change.consume()
+                                }
                             }
                             lastSinglePos = curPos
                         }
@@ -201,5 +232,24 @@ fun MapGlViewport(
             },
             modifier = Modifier.fillMaxSize()
         )
+        marqueeDragRect?.let { (start, end) ->
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val left = min(start.x, end.x)
+                val top = min(start.y, end.y)
+                val width = abs(end.x - start.x)
+                val height = abs(end.y - start.y)
+                drawRect(
+                    color = Color(0x2822D3EE),
+                    topLeft = Offset(left, top),
+                    size = Size(width, height)
+                )
+                drawRect(
+                    color = Color(0xFF22D3EE),
+                    topLeft = Offset(left, top),
+                    size = Size(width, height),
+                    style = Stroke(width = 3f)
+                )
+            }
+        }
     }
 }

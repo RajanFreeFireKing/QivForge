@@ -76,6 +76,29 @@ class MapEditorTest {
     }
 
     @Test
+    fun testPhase2PrefabsAndGroupHostSafety() {
+        val prefabsJson = """[{"id":"pf_village","name":"Village_1","items":[{"assetId":"house","name":"House_1","category":"Houses","relPos":[0,0,0],"rot":[0,0,0],"scale":[2,2,2]},{"assetId":"tree","name":"Tree_2","category":"Trees","relPos":[5,0,3],"rot":[0,45,0],"scale":[2,2,2]}]}]"""
+        val parsed = MapLayoutSerializer.parsePrefabsJson(prefabsJson)
+        assertEquals(1, parsed.size)
+        assertEquals("pf_village", parsed[0].id)
+        assertEquals("Village_1", parsed[0].name)
+        assertEquals(2, parsed[0].itemCount)
+
+        if (!NativeBridge.isNativeLoaded()) {
+            NativeBridge.mapSetPlacementOptions(randomRotScale = true, autoAlignSlope = true, multiSelectMode = true)
+            assertEquals(0, NativeBridge.mapSelectPropsInRect(0.1f, 0.1f, 0.9f, 0.9f, false))
+            assertTrue(NativeBridge.mapGetSelectedPropIds().isEmpty())
+            assertEquals(0, NativeBridge.mapDuplicateSelectedGroup(8f, 8f))
+            assertEquals(0, NativeBridge.mapDeleteSelectedGroup())
+            assertFalse(NativeBridge.mapSnapSelectedPropsToTerrain(true))
+            assertFalse(NativeBridge.mapRotateSelectedGroupY(45f))
+            assertFalse(NativeBridge.mapScaleSelectedGroup(1.1f))
+            assertFalse(NativeBridge.mapSaveSelectionAsPrefab("pf_1", "Compound_1"))
+            assertEquals("[]", NativeBridge.mapGetPrefabsJson())
+        }
+    }
+
+    @Test
     fun testNativeBridgeMapEditorHostSafety() {
         if (!NativeBridge.isNativeLoaded()) {
             NativeBridge.mapInitDefault()

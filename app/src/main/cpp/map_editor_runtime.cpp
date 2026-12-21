@@ -241,6 +241,99 @@ bool RayIntersectsSphere(const float o[3], const float d[3], const float c[3], f
     return true;
 }
 
+bool RayClosestParamOnAxis(const float ro[3], const float rd[3],
+                           const float axisOrigin[3], const float axisDir[3],
+                           float& outAxisT) {
+    float w0[3] = {axisOrigin[0] - ro[0], axisOrigin[1] - ro[1], axisOrigin[2] - ro[2]};
+    float b = axisDir[0] * rd[0] + axisDir[1] * rd[1] + axisDir[2] * rd[2];
+    float d = axisDir[0] * w0[0] + axisDir[1] * w0[1] + axisDir[2] * w0[2];
+    float e = rd[0] * w0[0] + rd[1] * w0[1] + rd[2] * w0[2];
+    float denom = 1.0f - b * b;
+    if (denom < 1e-4f) return false;
+    outAxisT = (b * e - d) / denom;
+    return true;
+}
+
+float RayDistanceToSegment(const float ro[3], const float rd[3],
+                           const float p0[3], const float p1[3]) {
+    float u[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    float len = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (len < 1e-5f) return 1e9f;
+    u[0] /= len; u[1] /= len; u[2] /= len;
+    float axisT = 0.0f;
+    if (!RayClosestParamOnAxis(ro, rd, p0, u, axisT)) axisT = len * 0.5f;
+    axisT = std::clamp(axisT, 0.0f, len);
+    float q[3] = {p0[0] + u[0] * axisT, p0[1] + u[1] * axisT, p0[2] + u[2] * axisT};
+    float s = std::max(0.0f, (q[0] - ro[0]) * rd[0] + (q[1] - ro[1]) * rd[1] + (q[2] - ro[2]) * rd[2]);
+    float rPt[3] = {ro[0] + rd[0] * s, ro[1] + rd[1] * s, ro[2] + rd[2] * s};
+    float dx = rPt[0] - q[0], dy = rPt[1] - q[1], dz = rPt[2] - q[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+float RayDistanceToRing3D(const float ro[3], const float rd[3],
+                          const float center[3], int axisIdx, float radius) {
+    constexpr int kSegs = 20;
+    float best = 1e9f;
+    for (int i = 0; i < kSegs; ++i) {
+        float a0 = (2.0f * kPi * i) / kSegs;
+        float a1 = (2.0f * kPi * (i + 1)) / kSegs;
+        float c0 = std::cos(a0) * radius, s0 = std::sin(a0) * radius;
+        float c1 = std::cos(a1) * radius, s1 = std::sin(a1) * radius;
+        float p0[3], p1[3];
+        if (axisIdx == 1) {
+            p0[0] = center[0]; p0[1] = center[1] + c0; p0[2] = center[2] + s0;
+            p1[0] = center[0]; p1[1] = center[1] + c1; p1[2] = center[2] + s1;
+        } else if (axisIdx == 2) {
+            p0[0] = center[0] + c0; p0[1] = center[1]; p0[2] = center[2] + s0;
+            p1[0] = center[0] + c1; p1[1] = center[1]; p1[2] = center[2] + s1;
+        } else {
+            p0[0] = center[0] + c0; p0[1] = center[1] + s0; p0[2] = center[2];
+            p1[0] = center[0] + c1; p1[1] = center[1] + s1; p1[2] = center[2];
+        }
+        best = std::min(best, RayDistanceToSegment(ro, rd, p0, p1));
+    }
+    return best;
+}
+
+int32_t PickGizmoAxis(EditorToolMode mode, const float ro[3], const float rd[3],
+                      const float pivot[3], const float eye[3]) {
+    float dx = eye[0] - pivot[0], dy = eye[1] - pivot[1], dz = eye[2] - pivot[2];
+    float camDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float armLen = std::clamp(camDist * 0.17f, 2.5f, 240.0f);
+    float threshold = armLen * 0.25f;
+
+    int32_t bestAxis = 0;
+    float bestDist = threshold;
+    for (int axis = 1; axis <= 3; ++axis) {
+        float d = 1e9f;
+        if (mode == EditorToolMode::PROPS_ROTATE) {
+            d = RayDistanceToRing3D(ro, rd, pivot, axis, armLen * 0.85f);
+        } else {
+            float dir[3] = {
+                axis == 1 ? 1.0f : 0.0f,
+                axis == 2 ? 1.0f : 0.0f,
+                axis == 3 ? 1.0f : 0.0f
+            };
+            float p0[3] = {
+                pivot[0] + dir[0] * (armLen * 0.1f),
+                pivot[1] + dir[1] * (armLen * 0.1f),
+                pivot[2] + dir[2] * (armLen * 0.1f)
+            };
+            float p1[3] = {
+                pivot[0] + dir[0] * armLen,
+                pivot[1] + dir[1] * armLen,
+                pivot[2] + dir[2] * armLen
+            };
+            d = RayDistanceToSegment(ro, rd, p0, p1);
+        }
+        if (d < bestDist) {
+            bestDist = d;
+            bestAxis = axis;
+        }
+    }
+    return bestAxis;
+}
+
 void BuildWireIndices(const std::vector<uint32_t>& triIndices, std::vector<uint32_t>& outLineIndices) {
     outLineIndices.clear();
     outLineIndices.reserve(triIndices.size() * 2);
@@ -1147,7 +1240,7 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
             if (std::sqrt(dx * dx + dy * dy + dz * dz) > propDrawDist) continue;
 
             auto propMat = ComposeEulerTRS(prop.pos, prop.rot, prop.scale);
-            glUniform1i(uPropSelLoc, (prop.id == m_selectedPropId) ? 1 : 0);
+            glUniform1i(uPropSelLoc, IsPropSelectedLocked(prop.id) ? 1 : 0);
             glUniform1i(uPropLockedLoc, prop.locked ? 1 : 0);
 
             bool hasAnims = !reg.model.animations.empty();
@@ -1290,12 +1383,17 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
         glDisableVertexAttribArray(0);
     }
 
-    // Selection Wireframe Bounding Box
-    if (m_selectedPropId != 0) {
+    // Selection Wireframe Bounding Boxes (All Selected Objects)
+    if (!m_selectedIds.empty()) {
+        glUseProgram(m_wireProgram);
+        GLint uMvpLoc = glGetUniformLocation(m_wireProgram, "uMVP");
+        GLint uColorLoc = glGetUniformLocation(m_wireProgram, "uColor");
+        glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
+        glEnableVertexAttribArray(0);
         for (const auto& prop : m_props) {
-            if (prop.id != m_selectedPropId || !prop.visible) continue;
+            if (!IsPropSelectedLocked(prop.id) || !prop.visible) continue;
             auto mIt = m_models.find(prop.assetId);
-            if (mIt == m_models.end()) break;
+            if (mIt == m_models.end()) continue;
 
             const float* mn = mIt->second.model.minBounds;
             const float* mx = mIt->second.model.maxBounds;
@@ -1310,26 +1408,26 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
 
             auto propMat = ComposeEulerTRS(prop.pos, prop.rot, prop.scale);
             auto mvp = MulMat4(viewProj, propMat);
-
-            glUseProgram(m_wireProgram);
-            glUniformMatrix4fv(glGetUniformLocation(m_wireProgram, "uMVP"), 1, GL_FALSE, mvp.data());
+            glUniformMatrix4fv(uMvpLoc, 1, GL_FALSE, mvp.data());
             if (prop.locked) {
-                glUniform4f(glGetUniformLocation(m_wireProgram, "uColor"), 1.0f, 0.58f, 0.12f, 1.0f);
+                glUniform4f(uColorLoc, 1.0f, 0.58f, 0.12f, 1.0f);
+            } else if (prop.id == m_selectedPropId) {
+                glUniform4f(uColorLoc, 0.13f, 0.88f, 0.96f, 1.0f);
             } else {
-                glUniform4f(glGetUniformLocation(m_wireProgram, "uColor"), 0.13f, 0.83f, 0.93f, 1.0f);
+                glUniform4f(uColorLoc, 0.35f, 0.72f, 0.98f, 0.92f);
             }
 
-            glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
             glBufferData(GL_ARRAY_BUFFER, sizeof(boxVerts), boxVerts, GL_DYNAMIC_DRAW);
-            glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
-            glLineWidth(3.0f);
+            glLineWidth(prop.id == m_selectedPropId ? 3.5f : 2.5f);
             glDrawArrays(GL_LINES, 0, 24);
-            glDisableVertexAttribArray(0);
             drawCalls++;
-            break;
         }
+        glDisableVertexAttribArray(0);
     }
+
+    // 3D Interactive Transform Gizmo (Red X, Green Y, Blue Z) for Unlocked Selection
+    DrawTransformGizmoLocked(eye, viewProj, drawCalls);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -1551,7 +1649,7 @@ void MapEditorRuntime::DoubleTapFocus(float normX, float normY) {
     uint32_t hitId = 0;
     float bestT = 1e9f;
     for (const auto& prop : m_props) {
-        if (!prop.visible) continue;
+        if (!prop.visible || prop.locked) continue;
         float rad = 2.5f;
         float centerYOffset = 1.0f;
         auto it = m_models.find(prop.assetId);
@@ -1569,10 +1667,8 @@ void MapEditorRuntime::DoubleTapFocus(float normX, float normY) {
     }
 
     if (hitId != 0) {
-        if (m_selectedPropId != hitId) {
-            for (const auto& prop : m_props) {
-                if (prop.id == hitId && !prop.locked) m_selectedPropId = hitId;
-            }
+        if (!m_multiSelectMode && m_selectedPropId != hitId) {
+            SetSingleSelectedIdLocked(hitId);
         }
         for (const auto& prop : m_props) {
             if (prop.id == hitId) {
@@ -1624,6 +1720,7 @@ void MapEditorRuntime::OnTouchDown(float normX, float normY) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_isSculptDragging = false;
     m_isPropTransformDragging = false;
+    m_activeGizmoAxis = 0;
 
     if ((m_toolMode == EditorToolMode::SCULPT || m_toolMode == EditorToolMode::PAINT) && m_perf.cameraLockDuringPaint) {
         float ro[3], rd[3], hx, hy, hz;
@@ -1638,13 +1735,29 @@ void MapEditorRuntime::OnTouchDown(float normX, float normY) {
     } else if (m_toolMode == EditorToolMode::PROPS_MOVE ||
                m_toolMode == EditorToolMode::PROPS_ROTATE ||
                m_toolMode == EditorToolMode::PROPS_SCALE) {
-        if (m_selectedPropId != 0) {
-            for (const auto& p : m_props) {
-                if (p.id == m_selectedPropId && !p.locked && p.visible) {
-                    m_dragStartProps = m_props;
-                    m_dragStartSelectedId = m_selectedPropId;
-                    m_isPropTransformDragging = true;
-                    break;
+        if (ComputeSelectedGizmoPivotLocked(m_gizmoPivot, true)) {
+            m_dragStartProps = m_props;
+            m_dragStartSelectedId = m_selectedPropId;
+            m_dragStartSelectedIds = m_selectedIds;
+            m_gizmoDragDeltaX = 0.0f;
+            m_gizmoDragDeltaY = 0.0f;
+            m_isPropTransformDragging = true;
+
+            float ro[3], rd[3];
+            if (ScreenToWorldRayLocked(normX, normY, ro, rd)) {
+                float eye[3];
+                std::array<float, 16> v, p, vp;
+                ComputeCameraVectorsLocked(eye, v, p, vp);
+                m_activeGizmoAxis = PickGizmoAxis(m_toolMode, ro, rd, m_gizmoPivot, eye);
+                if (m_activeGizmoAxis != 0 && m_toolMode == EditorToolMode::PROPS_MOVE) {
+                    float dir[3] = {
+                        m_activeGizmoAxis == 1 ? 1.0f : 0.0f,
+                        m_activeGizmoAxis == 2 ? 1.0f : 0.0f,
+                        m_activeGizmoAxis == 3 ? 1.0f : 0.0f
+                    };
+                    if (!RayClosestParamOnAxis(ro, rd, m_gizmoPivot, dir, m_gizmoStartAxisT)) {
+                        m_gizmoStartAxisT = 0.0f;
+                    }
                 }
             }
         }
@@ -1669,34 +1782,98 @@ void MapEditorRuntime::OnTouchMove(float normX, float normY, float deltaNormX, f
         return;
     }
 
-    if (m_isPropTransformDragging && m_selectedPropId != 0) {
-        for (auto& prop : m_props) {
-            if (prop.id != m_selectedPropId || prop.locked || !prop.visible) continue;
-            if (m_toolMode == EditorToolMode::PROPS_MOVE) {
+    if (m_isPropTransformDragging && !m_selectedIds.empty()) {
+        if (m_toolMode == EditorToolMode::PROPS_MOVE) {
+            if (m_activeGizmoAxis != 0) {
+                float ro[3], rd[3];
+                if (ScreenToWorldRayLocked(normX, normY, ro, rd)) {
+                    float dir[3] = {
+                        m_activeGizmoAxis == 1 ? 1.0f : 0.0f,
+                        m_activeGizmoAxis == 2 ? 1.0f : 0.0f,
+                        m_activeGizmoAxis == 3 ? 1.0f : 0.0f
+                    };
+                    float curT = m_gizmoStartAxisT;
+                    if (RayClosestParamOnAxis(ro, rd, m_gizmoPivot, dir, curT)) {
+                        float delta = curT - m_gizmoStartAxisT;
+                        if (m_visual.gridSnapEnabled && m_visual.gridSnapMeters > 0.05f) {
+                            delta = std::round(delta / m_visual.gridSnapMeters) * m_visual.gridSnapMeters;
+                        }
+                        for (size_t i = 0; i < m_props.size() && i < m_dragStartProps.size(); ++i) {
+                            auto& prop = m_props[i];
+                            const auto& orig = m_dragStartProps[i];
+                            if (!IsPropSelectedLocked(prop.id) || prop.locked || !prop.visible) continue;
+                            prop.pos[0] = orig.pos[0] + dir[0] * delta;
+                            prop.pos[1] = orig.pos[1] + dir[1] * delta;
+                            prop.pos[2] = orig.pos[2] + dir[2] * delta;
+                        }
+                    }
+                }
+            } else {
                 float ro[3], rd[3], hx, hy, hz;
                 if (ScreenToWorldRayLocked(normX, normY, ro, rd) &&
                     m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
-                    float sx = SnapValueIfEnabled(hx);
-                    float sz = SnapValueIfEnabled(hz);
-                    float sy = m_terrain.GetHeightAt(sx, sz);
-                    float minY = 0.0f;
-                    auto it = m_models.find(prop.assetId);
-                    if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
-                        minY = it->second.model.minBounds[1] * prop.scale[1];
+                    float dx = SnapValueIfEnabled(hx) - m_gizmoPivot[0];
+                    float dz = SnapValueIfEnabled(hz) - m_gizmoPivot[2];
+                    for (size_t i = 0; i < m_props.size() && i < m_dragStartProps.size(); ++i) {
+                        auto& prop = m_props[i];
+                        const auto& orig = m_dragStartProps[i];
+                        if (!IsPropSelectedLocked(prop.id) || prop.locked || !prop.visible) continue;
+                        prop.pos[0] = orig.pos[0] + dx;
+                        prop.pos[2] = orig.pos[2] + dz;
+                        float minY = 0.0f;
+                        auto it = m_models.find(prop.assetId);
+                        if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+                            minY = it->second.model.minBounds[1] * prop.scale[1];
+                        }
+                        prop.pos[1] = m_terrain.GetHeightAt(prop.pos[0], prop.pos[2]) - minY;
+                        if (m_autoAlignToSlope) AlignPropToTerrainNormalLocked(prop);
                     }
-                    prop.pos[0] = sx;
-                    prop.pos[1] = sy - minY;
-                    prop.pos[2] = sz;
-                }
-            } else if (m_toolMode == EditorToolMode::PROPS_ROTATE) {
-                prop.rot[1] = std::fmod(prop.rot[1] + deltaNormX * 360.0f + 360.0f, 360.0f);
-            } else if (m_toolMode == EditorToolMode::PROPS_SCALE) {
-                float factor = std::clamp(1.0f - deltaNormY * 2.5f, 0.5f, 1.5f);
-                for (int i = 0; i < 3; ++i) {
-                    prop.scale[i] = std::clamp(prop.scale[i] * factor, 0.1f, 20.0f);
                 }
             }
-            break;
+        } else if (m_toolMode == EditorToolMode::PROPS_ROTATE) {
+            m_gizmoDragDeltaX += deltaNormX;
+            m_gizmoDragDeltaY += deltaNormY;
+            float angleDeg = m_gizmoDragDeltaX * 360.0f - m_gizmoDragDeltaY * 180.0f;
+            float angleRad = angleDeg * kDegToRad;
+            float cA = std::cos(angleRad), sA = std::sin(angleRad);
+            int axis = (m_activeGizmoAxis == 0) ? 2 : m_activeGizmoAxis;
+            for (size_t i = 0; i < m_props.size() && i < m_dragStartProps.size(); ++i) {
+                auto& prop = m_props[i];
+                const auto& orig = m_dragStartProps[i];
+                if (!IsPropSelectedLocked(prop.id) || prop.locked || !prop.visible) continue;
+                if (axis == 1) {
+                    prop.rot[0] = std::fmod(orig.rot[0] + angleDeg + 360.0f, 360.0f);
+                } else if (axis == 3) {
+                    prop.rot[2] = std::fmod(orig.rot[2] + angleDeg + 360.0f, 360.0f);
+                } else {
+                    float rx = orig.pos[0] - m_gizmoPivot[0];
+                    float rz = orig.pos[2] - m_gizmoPivot[2];
+                    prop.pos[0] = m_gizmoPivot[0] + (rx * cA - rz * sA);
+                    prop.pos[2] = m_gizmoPivot[2] + (rx * sA + rz * cA);
+                    prop.rot[1] = std::fmod(orig.rot[1] + angleDeg + 360.0f, 360.0f);
+                }
+            }
+        } else if (m_toolMode == EditorToolMode::PROPS_SCALE) {
+            m_gizmoDragDeltaX += deltaNormX;
+            m_gizmoDragDeltaY += deltaNormY;
+            float factor = std::clamp(1.0f - m_gizmoDragDeltaY * 2.5f + m_gizmoDragDeltaX * 1.5f, 0.1f, 20.0f);
+            for (size_t i = 0; i < m_props.size() && i < m_dragStartProps.size(); ++i) {
+                auto& prop = m_props[i];
+                const auto& orig = m_dragStartProps[i];
+                if (!IsPropSelectedLocked(prop.id) || prop.locked || !prop.visible) continue;
+                if (m_activeGizmoAxis >= 1 && m_activeGizmoAxis <= 3) {
+                    int a = m_activeGizmoAxis - 1;
+                    prop.scale[a] = std::clamp(orig.scale[a] * factor, 0.1f, 25.0f);
+                } else {
+                    for (int k = 0; k < 3; ++k) {
+                        prop.scale[k] = std::clamp(orig.scale[k] * factor, 0.1f, 25.0f);
+                    }
+                    if (m_selectedIds.size() > 1) {
+                        prop.pos[0] = m_gizmoPivot[0] + (orig.pos[0] - m_gizmoPivot[0]) * factor;
+                        prop.pos[2] = m_gizmoPivot[2] + (orig.pos[2] - m_gizmoPivot[2]) * factor;
+                    }
+                }
+            }
         }
         return;
     }
@@ -1711,7 +1888,9 @@ void MapEditorRuntime::OnTouchUp() {
         m_isSculptDragging = false;
     }
     if (m_isPropTransformDragging) {
-        RecordPropUndoLocked(std::move(m_dragStartProps), m_dragStartSelectedId);
+        m_activeGizmoAxis = 0;
+        RecordPropUndoLocked(std::move(m_dragStartProps), m_dragStartSelectedId,
+                             std::move(m_dragStartSelectedIds));
         m_isPropTransformDragging = false;
     }
 }
@@ -1769,9 +1948,13 @@ void MapEditorRuntime::OnTouchTap(float normX, float normY) {
             }
         }
         if (bestId != 0) {
-            m_selectedPropId = bestId;
-        } else if (m_toolMode == EditorToolMode::PROPS_SELECT) {
-            m_selectedPropId = 0;
+            if (m_multiSelectMode) {
+                TogglePropSelection(bestId);
+            } else {
+                SetSingleSelectedIdLocked(bestId);
+            }
+        } else if (m_toolMode == EditorToolMode::PROPS_SELECT && !m_multiSelectMode) {
+            ClearPropSelection();
         }
     }
 }
@@ -1815,13 +1998,17 @@ void MapEditorRuntime::PushTerrainUndoRecordLocked() {
     if (m_undoTimeline.size() > 30) m_undoTimeline.erase(m_undoTimeline.begin());
 }
 
-void MapEditorRuntime::RecordPropUndoLocked(std::vector<PropInstance> beforeProps, uint32_t beforeSel) {
+void MapEditorRuntime::RecordPropUndoLocked(std::vector<PropInstance> beforeProps,
+                                            uint32_t beforeSel,
+                                            std::vector<uint32_t> beforeSelIds) {
     UnifiedUndoRecord rec;
     rec.kind = ActionKind::PROP_SNAPSHOT;
     rec.propEntry.beforeProps = std::move(beforeProps);
     rec.propEntry.beforeSelectedId = beforeSel;
+    rec.propEntry.beforeSelectedIds = std::move(beforeSelIds);
     rec.propEntry.afterProps = m_props;
     rec.propEntry.afterSelectedId = m_selectedPropId;
+    rec.propEntry.afterSelectedIds = m_selectedIds;
     m_undoTimeline.push_back(std::move(rec));
     m_redoTimeline.clear();
     if (m_undoTimeline.size() > 30) m_undoTimeline.erase(m_undoTimeline.begin());
@@ -1838,6 +2025,8 @@ bool MapEditorRuntime::Undo() {
     } else {
         m_props = rec.propEntry.beforeProps;
         m_selectedPropId = rec.propEntry.beforeSelectedId;
+        m_selectedIds = rec.propEntry.beforeSelectedIds;
+        SanitizeSelectionLocked();
     }
     m_redoTimeline.push_back(std::move(rec));
     return true;
@@ -1854,6 +2043,8 @@ bool MapEditorRuntime::Redo() {
     } else {
         m_props = rec.propEntry.afterProps;
         m_selectedPropId = rec.propEntry.afterSelectedId;
+        m_selectedIds = rec.propEntry.afterSelectedIds;
+        SanitizeSelectionLocked();
     }
     m_undoTimeline.push_back(std::move(rec));
     return true;
@@ -1981,16 +2172,223 @@ float MapEditorRuntime::GetModelAnimationDuration(const std::string& assetId, in
 
 void MapEditorRuntime::SetActivePlacementAsset(const std::string& assetId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (assetId.rfind("prefab:", 0) == 0) {
+        m_activePlacementAsset = assetId;
+        return;
+    }
     if (m_models.find(assetId) != m_models.end()) m_activePlacementAsset = assetId;
+}
+
+float MapEditorRuntime::NextRand01Locked() noexcept {
+    uint32_t x = m_rngState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    m_rngState = x ? x : 0x6D2B79F5u;
+    return static_cast<float>(m_rngState & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+}
+
+bool MapEditorRuntime::IsPropSelectedLocked(uint32_t id) const noexcept {
+    if (id == 0) return false;
+    return std::find(m_selectedIds.begin(), m_selectedIds.end(), id) != m_selectedIds.end();
+}
+
+void MapEditorRuntime::SetSingleSelectedIdLocked(uint32_t id) {
+    m_selectedIds.clear();
+    m_selectedPropId = id;
+    if (id != 0) m_selectedIds.push_back(id);
+}
+
+void MapEditorRuntime::SanitizeSelectionLocked() {
+    std::vector<uint32_t> cleaned;
+    cleaned.reserve(m_selectedIds.size() + 1);
+    for (uint32_t id : m_selectedIds) {
+        for (const auto& p : m_props) {
+            if (p.id == id && std::find(cleaned.begin(), cleaned.end(), id) == cleaned.end()) {
+                cleaned.push_back(id);
+                break;
+            }
+        }
+    }
+    m_selectedIds = std::move(cleaned);
+    if (m_selectedPropId != 0 && !IsPropSelectedLocked(m_selectedPropId)) {
+        m_selectedPropId = m_selectedIds.empty() ? 0 : m_selectedIds.back();
+    } else if (m_selectedPropId == 0 && !m_selectedIds.empty()) {
+        m_selectedPropId = m_selectedIds.back();
+    }
+}
+
+void MapEditorRuntime::ComputeTerrainNormalLocked(float x, float z, float outN[3]) const {
+    constexpr float eps = 1.0f;
+    float hL = m_terrain.GetHeightAt(x - eps, z);
+    float hR = m_terrain.GetHeightAt(x + eps, z);
+    float hD = m_terrain.GetHeightAt(x, z - eps);
+    float hU = m_terrain.GetHeightAt(x, z + eps);
+    float nx = hL - hR;
+    float ny = 2.0f * eps;
+    float nz = hD - hU;
+    float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (len < 1e-5f) {
+        outN[0] = 0.0f; outN[1] = 1.0f; outN[2] = 0.0f;
+    } else {
+        outN[0] = nx / len; outN[1] = ny / len; outN[2] = nz / len;
+    }
+}
+
+void MapEditorRuntime::AlignPropToTerrainNormalLocked(PropInstance& p) const {
+    float n[3];
+    ComputeTerrainNormalLocked(p.pos[0], p.pos[2], n);
+    float yawRad = p.rot[1] * kDegToRad;
+    // Transform world normal into yaw-aligned local space to compute pitch (rotX) and roll (rotZ)
+    float cosY = std::cos(yawRad), sinY = std::sin(yawRad);
+    float localNx = n[0] * cosY - n[2] * sinY;
+    float localNz = n[0] * sinY + n[2] * cosY;
+    float pitchDeg = std::atan2(localNz, n[1]) / kDegToRad;
+    float rollDeg = -std::atan2(localNx, n[1]) / kDegToRad;
+    p.rot[0] = std::clamp(pitchDeg, -45.0f, 45.0f);
+    p.rot[2] = std::clamp(rollDeg, -45.0f, 45.0f);
+}
+
+bool MapEditorRuntime::ComputeSelectedGizmoPivotLocked(float outPivot[3], bool unlockedOnly) const {
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+    int32_t count = 0;
+    for (const auto& prop : m_props) {
+        if (!IsPropSelectedLocked(prop.id) || !prop.visible) continue;
+        if (unlockedOnly && prop.locked) continue;
+        float centerY = 1.0f;
+        auto it = m_models.find(prop.assetId);
+        if (it != m_models.end()) {
+            centerY = 0.5f * (it->second.model.minBounds[1] + it->second.model.maxBounds[1]) * prop.scale[1];
+            centerY = std::max(centerY, 0.8f);
+        }
+        sx += prop.pos[0];
+        sy += prop.pos[1] + centerY;
+        sz += prop.pos[2];
+        count++;
+    }
+    if (count == 0) return false;
+    outPivot[0] = sx / static_cast<float>(count);
+    outPivot[1] = sy / static_cast<float>(count);
+    outPivot[2] = sz / static_cast<float>(count);
+    return true;
+}
+
+void MapEditorRuntime::DrawTransformGizmoLocked(const float eye[3],
+                                                const std::array<float, 16>& viewProj,
+                                                uint32_t& drawCalls) {
+    if (m_toolMode != EditorToolMode::PROPS_SELECT &&
+        m_toolMode != EditorToolMode::PROPS_MOVE &&
+        m_toolMode != EditorToolMode::PROPS_ROTATE &&
+        m_toolMode != EditorToolMode::PROPS_SCALE) {
+        return;
+    }
+
+    float pivot[3];
+    if (!ComputeSelectedGizmoPivotLocked(pivot, true)) return;
+
+    float dx = eye[0] - pivot[0], dy = eye[1] - pivot[1], dz = eye[2] - pivot[2];
+    float camDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float armLen = std::clamp(camDist * 0.17f, 2.5f, 240.0f);
+
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(m_wireProgram);
+    GLint uMvpLoc = glGetUniformLocation(m_wireProgram, "uMVP");
+    GLint uColorLoc = glGetUniformLocation(m_wireProgram, "uColor");
+    glUniformMatrix4fv(uMvpLoc, 1, GL_FALSE, viewProj.data());
+    glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+    glLineWidth(5.0f);
+
+    for (int axis = 1; axis <= 3; ++axis) {
+        if (m_activeGizmoAxis == axis) {
+            glUniform4f(uColorLoc, 1.0f, 0.94f, 0.28f, 1.0f);
+        } else if (axis == 1) {
+            glUniform4f(uColorLoc, 0.96f, 0.24f, 0.24f, 1.0f); // Red X
+        } else if (axis == 2) {
+            glUniform4f(uColorLoc, 0.20f, 0.92f, 0.38f, 1.0f); // Green Y (up/down)
+        } else {
+            glUniform4f(uColorLoc, 0.25f, 0.58f, 1.0f, 1.0f);  // Blue Z
+        }
+
+        if (m_toolMode == EditorToolMode::PROPS_ROTATE) {
+            constexpr int kRingSegs = 32;
+            float ring[kRingSegs * 3];
+            float r = armLen * 0.85f;
+            for (int i = 0; i < kRingSegs; ++i) {
+                float a = (2.0f * kPi * i) / kRingSegs;
+                float ca = std::cos(a) * r, sa = std::sin(a) * r;
+                if (axis == 1) {
+                    ring[i * 3 + 0] = pivot[0];
+                    ring[i * 3 + 1] = pivot[1] + ca;
+                    ring[i * 3 + 2] = pivot[2] + sa;
+                } else if (axis == 2) {
+                    ring[i * 3 + 0] = pivot[0] + ca;
+                    ring[i * 3 + 1] = pivot[1];
+                    ring[i * 3 + 2] = pivot[2] + sa;
+                } else {
+                    ring[i * 3 + 0] = pivot[0] + ca;
+                    ring[i * 3 + 1] = pivot[1] + sa;
+                    ring[i * 3 + 2] = pivot[2];
+                }
+            }
+            glBufferData(GL_ARRAY_BUFFER, sizeof(ring), ring, GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_LINE_LOOP, 0, kRingSegs);
+            drawCalls++;
+        } else if (m_toolMode == EditorToolMode::PROPS_SCALE) {
+            float dir[3] = {axis == 1 ? 1.f : 0.f, axis == 2 ? 1.f : 0.f, axis == 3 ? 1.f : 0.f};
+            float tip[3] = {pivot[0] + dir[0] * armLen, pivot[1] + dir[1] * armLen, pivot[2] + dir[2] * armLen};
+            float s = armLen * 0.08f;
+            float x0 = tip[0] - s, x1 = tip[0] + s;
+            float y0 = tip[1] - s, y1 = tip[1] + s;
+            float z0 = tip[2] - s, z1 = tip[2] + s;
+            float verts[26 * 3] = {
+                pivot[0], pivot[1], pivot[2], tip[0], tip[1], tip[2],
+                x0,y0,z0, x1,y0,z0, x1,y0,z0, x1,y0,z1, x1,y0,z1, x0,y0,z1, x0,y0,z1, x0,y0,z0,
+                x0,y1,z0, x1,y1,z0, x1,y1,z0, x1,y1,z1, x1,y1,z1, x0,y1,z1, x0,y1,z1, x0,y1,z0,
+                x0,y0,z0, x0,y1,z0, x1,y0,z0, x1,y1,z0, x1,y0,z1, x1,y1,z1, x0,y0,z1, x0,y1,z1
+            };
+            glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_LINES, 0, 26);
+            drawCalls++;
+        } else {
+            // Move / Select Arrow with barbs
+            float dir[3] = {axis == 1 ? 1.f : 0.f, axis == 2 ? 1.f : 0.f, axis == 3 ? 1.f : 0.f};
+            float p1[3] = {axis == 2 ? 1.f : 0.f, axis == 3 ? 1.f : 0.f, axis == 1 ? 1.f : 0.f};
+            float p2[3] = {axis == 3 ? 1.f : 0.f, axis == 1 ? 1.f : 0.f, axis == 2 ? 1.f : 0.f};
+            float tip[3] = {pivot[0] + dir[0] * armLen, pivot[1] + dir[1] * armLen, pivot[2] + dir[2] * armLen};
+            float back = armLen * 0.80f, spread = armLen * 0.11f;
+            float base[3] = {pivot[0] + dir[0] * back, pivot[1] + dir[1] * back, pivot[2] + dir[2] * back};
+            float verts[10 * 3] = {
+                pivot[0], pivot[1], pivot[2], tip[0], tip[1], tip[2],
+                tip[0], tip[1], tip[2], base[0] + p1[0] * spread, base[1] + p1[1] * spread, base[2] + p1[2] * spread,
+                tip[0], tip[1], tip[2], base[0] - p1[0] * spread, base[1] - p1[1] * spread, base[2] - p1[2] * spread,
+                tip[0], tip[1], tip[2], base[0] + p2[0] * spread, base[1] + p2[1] * spread, base[2] + p2[2] * spread,
+                tip[0], tip[1], tip[2], base[0] - p2[0] * spread, base[1] - p2[1] * spread, base[2] - p2[2] * spread
+            };
+            glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_LINES, 0, 10);
+            drawCalls++;
+        }
+    }
+
+    glDisableVertexAttribArray(0);
+    glEnable(GL_DEPTH_TEST);
 }
 
 uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, float z) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (assetId.rfind("prefab:", 0) == 0) {
+        int32_t placed = PlacePrefabAt(assetId.substr(7), x, z);
+        return (placed > 0) ? m_selectedPropId : 0;
+    }
+
     auto it = m_models.find(assetId);
     if (it == m_models.end()) return 0;
 
     auto beforeProps = m_props;
     uint32_t beforeSel = m_selectedPropId;
+    auto beforeSelIds = m_selectedIds;
 
     PropInstance inst;
     inst.id = m_nextPropId++;
@@ -2004,6 +2402,11 @@ uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, floa
         else if (it->second.model.boundingRadius < 0.3f) defaultScale = 3.0f / it->second.model.boundingRadius;
     }
 
+    if (m_randomRotScaleOnPlace) {
+        inst.rot[1] = NextRand01Locked() * 360.0f;
+        defaultScale *= (0.78f + NextRand01Locked() * 0.54f);
+    }
+
     float minY = it->second.model.minBounds[1];
     float groundY = m_terrain.GetHeightAt(x, z);
     inst.pos[0] = x;
@@ -2013,17 +2416,27 @@ uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, floa
     inst.activeAnimIndex = 0;
     inst.animPlaying = !it->second.model.animations.empty();
 
+    if (m_autoAlignToSlope) {
+        AlignPropToTerrainNormalLocked(inst);
+    }
+
     m_props.push_back(inst);
-    m_selectedPropId = inst.id;
-    RecordPropUndoLocked(std::move(beforeProps), beforeSel);
+    SetSingleSelectedIdLocked(inst.id);
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeSelIds));
     return inst.id;
 }
 
 bool MapEditorRuntime::SelectProp(uint32_t propId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (propId == 0) { m_selectedPropId = 0; return true; }
+    if (propId == 0) {
+        ClearPropSelection();
+        return true;
+    }
     for (const auto& p : m_props) {
-        if (p.id == propId) { m_selectedPropId = propId; return true; }
+        if (p.id == propId) {
+            SetSingleSelectedIdLocked(propId);
+            return true;
+        }
     }
     return false;
 }
@@ -2038,8 +2451,9 @@ bool MapEditorRuntime::SetPropVisible(uint32_t propId, bool visible) {
     for (auto& p : m_props) {
         if (p.id == propId) {
             auto before = m_props;
+            auto beforeIds = m_selectedIds;
             p.visible = visible;
-            RecordPropUndoLocked(std::move(before), m_selectedPropId);
+            RecordPropUndoLocked(std::move(before), m_selectedPropId, std::move(beforeIds));
             return true;
         }
     }
@@ -2051,8 +2465,9 @@ bool MapEditorRuntime::SetPropLocked(uint32_t propId, bool locked) {
     for (auto& p : m_props) {
         if (p.id == propId) {
             auto before = m_props;
+            auto beforeIds = m_selectedIds;
             p.locked = locked;
-            RecordPropUndoLocked(std::move(before), m_selectedPropId);
+            RecordPropUndoLocked(std::move(before), m_selectedPropId, std::move(beforeIds));
             return true;
         }
     }
@@ -2065,8 +2480,9 @@ bool MapEditorRuntime::RenameProp(uint32_t propId, const std::string& newName) {
     for (auto& p : m_props) {
         if (p.id == propId) {
             auto before = m_props;
+            auto beforeIds = m_selectedIds;
             p.name = newName;
-            RecordPropUndoLocked(std::move(before), m_selectedPropId);
+            RecordPropUndoLocked(std::move(before), m_selectedPropId, std::move(beforeIds));
             return true;
         }
     }
@@ -2079,16 +2495,22 @@ uint32_t MapEditorRuntime::DuplicateProp(uint32_t propId) {
         if (p.id == propId) {
             auto before = m_props;
             uint32_t beforeSel = m_selectedPropId;
+            auto beforeIds = m_selectedIds;
             PropInstance copy = p;
             copy.id = m_nextPropId++;
             copy.name = p.name + "_Copy";
             copy.locked = false;
             copy.pos[0] += 4.0f;
             copy.pos[2] += 4.0f;
-            copy.pos[1] = m_terrain.GetHeightAt(copy.pos[0], copy.pos[2]);
+            float minY = 0.0f;
+            auto it = m_models.find(copy.assetId);
+            if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+                minY = it->second.model.minBounds[1] * copy.scale[1];
+            }
+            copy.pos[1] = m_terrain.GetHeightAt(copy.pos[0], copy.pos[2]) - minY;
             m_props.push_back(copy);
-            m_selectedPropId = copy.id;
-            RecordPropUndoLocked(std::move(before), beforeSel);
+            SetSingleSelectedIdLocked(copy.id);
+            RecordPropUndoLocked(std::move(before), beforeSel, std::move(beforeIds));
             return copy.id;
         }
     }
@@ -2099,15 +2521,14 @@ bool MapEditorRuntime::DeletePropById(uint32_t propId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     auto beforeProps = m_props;
     uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
     auto it = std::remove_if(m_props.begin(), m_props.end(), [&](const PropInstance& p) {
         return p.id == propId;
     });
     if (it == m_props.end()) return false;
     m_props.erase(it, m_props.end());
-    if (m_selectedPropId == propId) {
-        m_selectedPropId = m_props.empty() ? 0 : m_props.back().id;
-    }
-    RecordPropUndoLocked(std::move(beforeProps), beforeSel);
+    SanitizeSelectionLocked();
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
     return true;
 }
 
@@ -2135,27 +2556,12 @@ bool MapEditorRuntime::CommitSelectedPropTransformSnapshot() {
 }
 
 bool MapEditorRuntime::SnapSelectedPropToTerrain() {
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    for (auto& p : m_props) {
-        if (p.id == m_selectedPropId) {
-            if (p.locked) return false;
-            auto beforeProps = m_props;
-            uint32_t beforeSel = m_selectedPropId;
-            float minY = 0.0f;
-            auto it = m_models.find(p.assetId);
-            if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
-                minY = it->second.model.minBounds[1] * p.scale[1];
-            }
-            p.pos[1] = m_terrain.GetHeightAt(p.pos[0], p.pos[2]) - minY;
-            RecordPropUndoLocked(std::move(beforeProps), beforeSel);
-            return true;
-        }
-    }
-    return false;
+    return SnapSelectedPropsToTerrain(m_autoAlignToSlope);
 }
 
 bool MapEditorRuntime::DeleteSelectedProp() {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_selectedIds.size() > 1) return DeleteSelectedGroup() > 0;
     if (m_selectedPropId == 0) return false;
     return DeletePropById(m_selectedPropId);
 }
@@ -2174,6 +2580,335 @@ bool MapEditorRuntime::SetSelectedPropAnimation(int32_t animIndex, bool playing,
     return false;
 }
 
+void MapEditorRuntime::SetPlacementOptions(bool randomRotScale, bool autoAlignSlope, bool multiSelectMode) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_randomRotScaleOnPlace = randomRotScale;
+    m_autoAlignToSlope = autoAlignSlope;
+    m_multiSelectMode = multiSelectMode;
+}
+
+void MapEditorRuntime::GetPlacementOptions(bool& outRandomRotScale, bool& outAutoAlignSlope, bool& outMultiSelectMode) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    outRandomRotScale = m_randomRotScaleOnPlace;
+    outAutoAlignSlope = m_autoAlignToSlope;
+    outMultiSelectMode = m_multiSelectMode;
+}
+
+void MapEditorRuntime::SelectPropsByIds(const std::vector<uint32_t>& ids) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_selectedIds = ids;
+    m_selectedPropId = 0;
+    SanitizeSelectionLocked();
+}
+
+bool MapEditorRuntime::TogglePropSelection(uint32_t propId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (propId == 0) return false;
+    auto it = std::find(m_selectedIds.begin(), m_selectedIds.end(), propId);
+    if (it != m_selectedIds.end()) {
+        m_selectedIds.erase(it);
+        if (m_selectedPropId == propId) {
+            m_selectedPropId = m_selectedIds.empty() ? 0 : m_selectedIds.back();
+        }
+        return false;
+    }
+    for (const auto& p : m_props) {
+        if (p.id == propId) {
+            m_selectedIds.push_back(propId);
+            m_selectedPropId = propId;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t MapEditorRuntime::SelectPropsInScreenRect(float minNormX, float minNormY,
+                                                   float maxNormX, float maxNormY,
+                                                   bool additive) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    float x0 = std::min(minNormX, maxNormX), x1 = std::max(minNormX, maxNormX);
+    float y0 = std::min(minNormY, maxNormY), y1 = std::max(minNormY, maxNormY);
+
+    float eye[3];
+    std::array<float, 16> view, proj, vp;
+    ComputeCameraVectorsLocked(eye, view, proj, vp);
+
+    if (!additive) {
+        m_selectedIds.clear();
+        m_selectedPropId = 0;
+    }
+
+    uint32_t addedCount = 0;
+    for (const auto& prop : m_props) {
+        if (!prop.visible || prop.locked) continue;
+        float cy = 1.0f;
+        auto mIt = m_models.find(prop.assetId);
+        if (mIt != m_models.end()) {
+            cy = 0.5f * (mIt->second.model.minBounds[1] + mIt->second.model.maxBounds[1]) * prop.scale[1];
+        }
+        float wx = prop.pos[0], wy = prop.pos[1] + cy, wz = prop.pos[2];
+        float clipX = vp[0] * wx + vp[4] * wy + vp[8]  * wz + vp[12];
+        float clipY = vp[1] * wx + vp[5] * wy + vp[9]  * wz + vp[13];
+        float clipW = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+        if (clipW <= 0.05f) continue;
+
+        float sx = (clipX / clipW) * 0.5f + 0.5f;
+        float sy = 0.5f - (clipY / clipW) * 0.5f;
+        if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) {
+            if (!IsPropSelectedLocked(prop.id)) {
+                m_selectedIds.push_back(prop.id);
+                addedCount++;
+            }
+            m_selectedPropId = prop.id;
+        }
+    }
+    return static_cast<uint32_t>(m_selectedIds.size());
+}
+
+void MapEditorRuntime::ClearPropSelection() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_selectedIds.clear();
+    m_selectedPropId = 0;
+}
+
+std::vector<uint32_t> MapEditorRuntime::GetSelectedPropIds() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_selectedIds;
+}
+
+int32_t MapEditorRuntime::DuplicateSelectedGroup(float offsetX, float offsetZ) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_selectedIds.empty()) return 0;
+
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
+
+    std::vector<uint32_t> newIds;
+    std::vector<PropInstance> clones;
+    for (const auto& p : m_props) {
+        if (!IsPropSelectedLocked(p.id)) continue;
+        PropInstance copy = p;
+        copy.id = m_nextPropId++;
+        copy.parentId = 0;
+        copy.name = p.name + "_Copy";
+        copy.locked = false;
+        copy.pos[0] += offsetX;
+        copy.pos[2] += offsetZ;
+        float minY = 0.0f;
+        auto it = m_models.find(copy.assetId);
+        if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+            minY = it->second.model.minBounds[1] * copy.scale[1];
+        }
+        copy.pos[1] = m_terrain.GetHeightAt(copy.pos[0], copy.pos[2]) - minY;
+        newIds.push_back(copy.id);
+        clones.push_back(std::move(copy));
+    }
+
+    if (clones.empty()) return 0;
+    for (auto& c : clones) m_props.push_back(std::move(c));
+    m_selectedIds = std::move(newIds);
+    m_selectedPropId = m_selectedIds.back();
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
+    return static_cast<int32_t>(m_selectedIds.size());
+}
+
+int32_t MapEditorRuntime::DeleteSelectedGroup() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_selectedIds.empty()) return 0;
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
+
+    int32_t removed = 0;
+    auto it = std::remove_if(m_props.begin(), m_props.end(), [&](const PropInstance& p) {
+        if (IsPropSelectedLocked(p.id) && !p.locked) {
+            removed++;
+            return true;
+        }
+        return false;
+    });
+    if (removed == 0) return 0;
+    m_props.erase(it, m_props.end());
+    SanitizeSelectionLocked();
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
+    return removed;
+}
+
+bool MapEditorRuntime::SnapSelectedPropsToTerrain(bool alignToSlope) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_selectedIds.empty()) return false;
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
+    bool changed = false;
+
+    for (auto& p : m_props) {
+        if (!IsPropSelectedLocked(p.id) || p.locked) continue;
+        float minY = 0.0f;
+        auto it = m_models.find(p.assetId);
+        if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+            minY = it->second.model.minBounds[1] * p.scale[1];
+        }
+        p.pos[1] = m_terrain.GetHeightAt(p.pos[0], p.pos[2]) - minY;
+        if (alignToSlope) {
+            AlignPropToTerrainNormalLocked(p);
+        }
+        changed = true;
+    }
+    if (changed) {
+        RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
+    }
+    return changed;
+}
+
+bool MapEditorRuntime::RotateSelectedGroupY(float deltaDeg) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    float pivot[3];
+    if (!ComputeSelectedGizmoPivotLocked(pivot, true)) return false;
+
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
+
+    float rad = deltaDeg * kDegToRad;
+    float c = std::cos(rad), s = std::sin(rad);
+    for (auto& p : m_props) {
+        if (!IsPropSelectedLocked(p.id) || p.locked) continue;
+        float rx = p.pos[0] - pivot[0];
+        float rz = p.pos[2] - pivot[2];
+        p.pos[0] = pivot[0] + (rx * c - rz * s);
+        p.pos[2] = pivot[2] + (rx * s + rz * c);
+        p.rot[1] = std::fmod(p.rot[1] + deltaDeg + 360.0f, 360.0f);
+    }
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
+    return true;
+}
+
+bool MapEditorRuntime::ScaleSelectedGroup(float factor) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (factor < 0.05f || factor > 10.0f) return false;
+    float pivot[3];
+    if (!ComputeSelectedGizmoPivotLocked(pivot, true)) return false;
+
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
+
+    for (auto& p : m_props) {
+        if (!IsPropSelectedLocked(p.id) || p.locked) continue;
+        for (int k = 0; k < 3; ++k) {
+            p.scale[k] = std::clamp(p.scale[k] * factor, 0.1f, 25.0f);
+        }
+        if (m_selectedIds.size() > 1) {
+            p.pos[0] = pivot[0] + (p.pos[0] - pivot[0]) * factor;
+            p.pos[2] = pivot[2] + (p.pos[2] - pivot[2]) * factor;
+        }
+    }
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
+    return true;
+}
+
+bool MapEditorRuntime::SaveSelectionAsPrefab(const std::string& prefabId, const std::string& prefabName) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (prefabId.empty() || m_selectedIds.empty()) return false;
+
+    float cx = 0.0f, cz = 0.0f;
+    int32_t cnt = 0;
+    for (const auto& p : m_props) {
+        if (IsPropSelectedLocked(p.id)) {
+            cx += p.pos[0]; cz += p.pos[2]; cnt++;
+        }
+    }
+    if (cnt == 0) return false;
+    cx /= static_cast<float>(cnt);
+    cz /= static_cast<float>(cnt);
+
+    CompoundPrefab prefab;
+    prefab.id = prefabId;
+    prefab.name = prefabName.empty() ? prefabId : prefabName;
+    for (const auto& p : m_props) {
+        if (!IsPropSelectedLocked(p.id)) continue;
+        CompoundPrefabItem item;
+        item.assetId = p.assetId;
+        item.name = p.name;
+        item.category = p.category;
+        float baseGround = m_terrain.GetHeightAt(p.pos[0], p.pos[2]);
+        item.relPos[0] = p.pos[0] - cx;
+        item.relPos[1] = p.pos[1] - baseGround;
+        item.relPos[2] = p.pos[2] - cz;
+        for (int k = 0; k < 3; ++k) {
+            item.rot[k] = p.rot[k];
+            item.scale[k] = p.scale[k];
+        }
+        prefab.items.push_back(std::move(item));
+    }
+
+    m_prefabs.erase(
+        std::remove_if(m_prefabs.begin(), m_prefabs.end(),
+                       [&](const CompoundPrefab& existing) { return existing.id == prefabId; }),
+        m_prefabs.end());
+    m_prefabs.push_back(std::move(prefab));
+    return true;
+}
+
+int32_t MapEditorRuntime::PlacePrefabAt(const std::string& prefabId, float worldX, float worldZ) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    const CompoundPrefab* found = nullptr;
+    for (const auto& pf : m_prefabs) {
+        if (pf.id == prefabId) { found = &pf; break; }
+    }
+    if (!found || found->items.empty()) return 0;
+
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+    auto beforeIds = m_selectedIds;
+
+    std::vector<uint32_t> spawnedIds;
+    for (const auto& item : found->items) {
+        if (m_models.find(item.assetId) == m_models.end()) continue;
+        PropInstance inst;
+        inst.id = m_nextPropId++;
+        inst.assetId = item.assetId;
+        inst.name = item.name + "_" + std::to_string(inst.id);
+        inst.category = item.category;
+        inst.pos[0] = worldX + item.relPos[0];
+        inst.pos[2] = worldZ + item.relPos[2];
+        inst.pos[1] = m_terrain.GetHeightAt(inst.pos[0], inst.pos[2]) + item.relPos[1];
+        for (int k = 0; k < 3; ++k) {
+            inst.rot[k] = item.rot[k];
+            inst.scale[k] = item.scale[k];
+        }
+        m_props.push_back(inst);
+        spawnedIds.push_back(inst.id);
+    }
+    if (spawnedIds.empty()) return 0;
+    m_selectedIds = std::move(spawnedIds);
+    m_selectedPropId = m_selectedIds.back();
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel, std::move(beforeIds));
+    return static_cast<int32_t>(m_selectedIds.size());
+}
+
+std::vector<CompoundPrefab> MapEditorRuntime::GetPrefabs() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_prefabs;
+}
+
+void MapEditorRuntime::RestorePrefabs(const std::vector<CompoundPrefab>& prefabs) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_prefabs = prefabs;
+}
+
+bool MapEditorRuntime::DeletePrefab(const std::string& prefabId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto beforeSize = m_prefabs.size();
+    m_prefabs.erase(
+        std::remove_if(m_prefabs.begin(), m_prefabs.end(),
+                       [&](const CompoundPrefab& p) { return p.id == prefabId; }),
+        m_prefabs.end());
+    return m_prefabs.size() != beforeSize;
+}
+
 std::vector<PropInstance> MapEditorRuntime::GetAllProps() {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_props;
@@ -2190,6 +2925,7 @@ bool MapEditorRuntime::GetPropById(uint32_t propId, PropInstance& outProp) {
 void MapEditorRuntime::ClearAllProps() {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_props.clear();
+    m_selectedIds.clear();
     m_selectedPropId = 0;
 }
 
@@ -2199,7 +2935,7 @@ void MapEditorRuntime::RestorePropsFromList(const std::vector<PropInstance>& pro
     uint32_t maxId = 0;
     for (const auto& p : m_props) maxId = std::max(maxId, p.id);
     m_nextPropId = maxId + 1;
-    m_selectedPropId = m_props.empty() ? 0 : m_props.front().id;
+    SetSingleSelectedIdLocked(m_props.empty() ? 0 : m_props.front().id);
 }
 
 bool MapEditorRuntime::ExportCompactTerrainState(int32_t gridRes, int32_t splatRes,

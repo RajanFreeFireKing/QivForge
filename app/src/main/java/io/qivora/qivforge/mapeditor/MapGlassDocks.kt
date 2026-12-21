@@ -41,11 +41,14 @@ import io.qivora.qivforge.engine.NativeBridge
 fun SceneTreeGlassDock(
     propsList: List<MapPropUiItem>,
     selectedPropId: Int,
+    selectedPropIds: Set<Int> = emptySet(),
+    multiSelectMode: Boolean = false,
     worldSizeMeters: Float,
     opacity: Float,
     miniMode: Boolean,
     onOpacityChange: (Float) -> Unit,
     onToggleMiniMode: () -> Unit,
+    onToggleMultiSelectMode: () -> Unit = {},
     onCollapse: () -> Unit,
     onFocusIslandOverview: () -> Unit,
     onSelectProp: (Int) -> Unit,
@@ -97,7 +100,7 @@ fun SceneTreeGlassDock(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 items(propsList, key = { it.id }) { prop ->
-                    val isSel = prop.id == selectedPropId
+                    val isSel = prop.id == selectedPropId || prop.id in selectedPropIds
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -165,7 +168,26 @@ fun SceneTreeGlassDock(
                     Text("Scene Tree", color = GodotHudColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text("(${propsList.size})", color = GodotHudColors.TextMuted, fontSize = 10.sp)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (multiSelectMode) GodotHudColors.CyanGlow.copy(alpha = 0.24f) else GodotHudColors.CharcoalSurface)
+                            .border(
+                                1.dp,
+                                if (multiSelectMode) GodotHudColors.CyanGlow else GodotHudColors.BorderSubtle,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .clickable(onClick = onToggleMultiSelectMode)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (selectedPropIds.size > 1) "Multi(${selectedPropIds.size})" else "Multi",
+                            color = if (multiSelectMode) GodotHudColors.CyanGlow else GodotHudColors.TextMuted,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     IconButton(onClick = onToggleMiniMode, modifier = Modifier.size(24.dp)) {
                         Icon(Icons.Default.UnfoldLess, "Mini Mode", tint = GodotHudColors.CyanGlow, modifier = Modifier.size(15.dp))
                     }
@@ -248,7 +270,7 @@ fun SceneTreeGlassDock(
                             SceneTreePropRow(
                                 prop = prop,
                                 indentDp = 12,
-                                selected = prop.id == selectedPropId,
+                                selected = prop.id == selectedPropId || prop.id in selectedPropIds,
                                 onSelect = { onSelectProp(prop.id) },
                                 onFocus = { onFocusProp(prop.id) },
                                 onToggleVisible = { onToggleVisible(prop.id, !prop.visible) },
@@ -263,7 +285,7 @@ fun SceneTreeGlassDock(
                                 SceneTreePropRow(
                                     prop = child,
                                     indentDp = 24,
-                                    selected = child.id == selectedPropId,
+                                    selected = child.id == selectedPropId || child.id in selectedPropIds,
                                     onSelect = { onSelectProp(child.id) },
                                     onFocus = { onFocusProp(child.id) },
                                     onToggleVisible = { onToggleVisible(child.id, !child.visible) },
@@ -429,6 +451,7 @@ private fun SceneTreePropRow(
 @Composable
 fun InspectorGlassDock(
     selectedProp: MapPropUiItem?,
+    selectedPropIds: Set<Int> = emptySet(),
     brushSizeMeters: Float,
     brushStrength: Float,
     brushFalloff: Int,
@@ -446,8 +469,15 @@ fun InspectorGlassDock(
     onGridSnapStepChange: (Float) -> Unit,
     onFocusSelected: () -> Unit,
     onSnapToGround: () -> Unit,
+    onSnapAndAlignSelected: () -> Unit = {},
     onToggleLocked: (Int, Boolean) -> Unit,
     onDuplicateProp: (Int) -> Unit,
+    onDuplicateGroup: () -> Unit = {},
+    onSaveSelectionAsPrefab: () -> Unit = {},
+    onRotateGroupY: (Float) -> Unit = {},
+    onScaleGroup: (Float) -> Unit = {},
+    onDeleteGroup: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
     onTransformUpdate: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
     onAnimChange: (animIdx: Int, playing: Boolean, loop: Boolean, resetTime: Boolean) -> Unit,
     onDeleteProp: (Int) -> Unit,
@@ -572,11 +602,28 @@ fun InspectorGlassDock(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (selectedPropIds.size > 1) {
+                MultiSelectGroupInspectorCard(
+                    selectedCount = selectedPropIds.size,
+                    onDuplicateGroup = onDuplicateGroup,
+                    onSaveAsPrefab = onSaveSelectionAsPrefab,
+                    onSnapGroundAll = onSnapToGround,
+                    onAlignSlopeAll = onSnapAndAlignSelected,
+                    onRotateGroupY = onRotateGroupY,
+                    onScaleGroup = onScaleGroup,
+                    onDeleteGroup = onDeleteGroup,
+                    onClearSelection = onClearSelection
+                )
+                HorizontalDivider(color = GodotHudColors.BorderSubtle)
+            }
+
             if (selectedProp != null) {
                 SelectedObjectInspectorSection(
                     prop = selectedProp,
                     onFocusSelected = onFocusSelected,
                     onSnapToGround = onSnapToGround,
+                    onAlignSlope = onSnapAndAlignSelected,
+                    onSaveAsPrefab = onSaveSelectionAsPrefab,
                     onToggleLocked = { onToggleLocked(selectedProp.id, !selectedProp.locked) },
                     onDuplicateProp = { onDuplicateProp(selectedProp.id) },
                     onTransformUpdate = onTransformUpdate,
@@ -586,7 +633,7 @@ fun InspectorGlassDock(
                 HorizontalDivider(color = GodotHudColors.BorderSubtle)
             } else {
                 Text(
-                    text = "Tap any 3D object or Scene Tree item to inspect & transform X/Y/Z",
+                    text = "Tap any 3D object or use Multi/Box Select to edit & build compounds",
                     color = GodotHudColors.TextMuted,
                     fontSize = 10.sp
                 )
@@ -710,10 +757,99 @@ fun InspectorGlassDock(
 }
 
 @Composable
+private fun MultiSelectGroupInspectorCard(
+    selectedCount: Int,
+    onDuplicateGroup: () -> Unit,
+    onSaveAsPrefab: () -> Unit,
+    onSnapGroundAll: () -> Unit,
+    onAlignSlopeAll: () -> Unit,
+    onRotateGroupY: (Float) -> Unit,
+    onScaleGroup: (Float) -> Unit,
+    onDeleteGroup: () -> Unit,
+    onClearSelection: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(GodotHudColors.CyanGlow.copy(alpha = 0.09f))
+            .border(1.dp, GodotHudColors.CyanGlow.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Group Builder ($selectedCount Selected)",
+                color = GodotHudColors.CyanGlow,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "Clear",
+                color = GodotHudColors.TextMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.clickable(onClick = onClearSelection)
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SmallActionChip(
+                label = "Copy Group",
+                enabled = true,
+                tint = GodotHudColors.CyanGlow,
+                onClick = onDuplicateGroup,
+                modifier = Modifier.weight(1f)
+            )
+            SmallActionChip(
+                label = "Save Prefab",
+                enabled = true,
+                tint = GodotHudColors.BlueAccent,
+                onClick = onSaveAsPrefab,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SmallActionChip(
+                label = "Snap All",
+                enabled = true,
+                tint = GodotHudColors.SuccessGreen,
+                onClick = onSnapGroundAll,
+                modifier = Modifier.weight(1f)
+            )
+            SmallActionChip(
+                label = "Align Slope",
+                enabled = true,
+                tint = GodotHudColors.SuccessGreen,
+                onClick = onAlignSlopeAll,
+                modifier = Modifier.weight(1f)
+            )
+            SmallActionChip(
+                label = "Del All",
+                enabled = true,
+                tint = GodotHudColors.DangerRed,
+                onClick = onDeleteGroup,
+                modifier = Modifier.weight(0.75f)
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SmallActionChip(label = "Rot -45°", enabled = true, tint = GodotHudColors.TextPrimary, onClick = { onRotateGroupY(-45f) }, modifier = Modifier.weight(1f))
+            SmallActionChip(label = "Rot +45°", enabled = true, tint = GodotHudColors.TextPrimary, onClick = { onRotateGroupY(45f) }, modifier = Modifier.weight(1f))
+            SmallActionChip(label = "0.9×", enabled = true, tint = GodotHudColors.WarningAmber, onClick = { onScaleGroup(0.9f) }, modifier = Modifier.weight(0.7f))
+            SmallActionChip(label = "1.1×", enabled = true, tint = GodotHudColors.WarningAmber, onClick = { onScaleGroup(1.1f) }, modifier = Modifier.weight(0.7f))
+        }
+    }
+}
+
+@Composable
 private fun SelectedObjectInspectorSection(
     prop: MapPropUiItem,
     onFocusSelected: () -> Unit,
     onSnapToGround: () -> Unit,
+    onAlignSlope: () -> Unit,
+    onSaveAsPrefab: () -> Unit,
     onToggleLocked: () -> Unit,
     onDuplicateProp: () -> Unit,
     onTransformUpdate: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
@@ -763,7 +899,7 @@ private fun SelectedObjectInspectorSection(
             }
         }
 
-        // Action Bar: Ground Snap, Duplicate, Delete
+        // Action Bar: Ground Snap, Align Slope, Copy, Prefab, Delete
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -776,18 +912,37 @@ private fun SelectedObjectInspectorSection(
                 modifier = Modifier.weight(1f)
             )
             SmallActionChip(
+                label = "Align Slope",
+                enabled = !prop.locked,
+                tint = GodotHudColors.SuccessGreen,
+                onClick = onAlignSlope,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SmallActionChip(
                 label = "Copy",
                 enabled = true,
                 tint = GodotHudColors.BlueAccent,
                 onClick = onDuplicateProp,
-                modifier = Modifier.weight(0.7f)
+                modifier = Modifier.weight(1f)
+            )
+            SmallActionChip(
+                label = "Save Group",
+                enabled = true,
+                tint = GodotHudColors.CyanGlow,
+                onClick = onSaveAsPrefab,
+                modifier = Modifier.weight(1f)
             )
             SmallActionChip(
                 label = "Del",
                 enabled = !prop.locked,
                 tint = GodotHudColors.DangerRed,
                 onClick = onDelete,
-                modifier = Modifier.weight(0.6f)
+                modifier = Modifier.weight(0.75f)
             )
         }
 

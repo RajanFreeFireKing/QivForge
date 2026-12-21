@@ -116,15 +116,24 @@ fun MapEditorScreen(
     var stats by remember { mutableStateOf(NativeBridge.MapStats()) }
     var propsList by remember { mutableStateOf<List<MapPropUiItem>>(emptyList()) }
     var selectedPropId by remember { mutableIntStateOf(0) }
+    var selectedPropIds by remember { mutableStateOf<List<Int>>(emptyList()) }
     var activePlacementAsset by remember { mutableStateOf("house") }
     var customAssets by remember { mutableStateOf<List<CustomModelEntry>>(emptyList()) }
+    var prefabsList by remember { mutableStateOf<List<MapPrefabUiItem>>(emptyList()) }
     var rulerReadout by remember { mutableStateOf(RulerReadout()) }
+
+    // Phase 2 Multi-Select, Snap/Align & Compound Builder State
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var marqueeBoxMode by remember { mutableStateOf(false) }
+    var randomRotScaleOnPlace by remember { mutableStateOf(false) }
+    var autoAlignSlope by remember { mutableStateOf(false) }
 
     // Modals
     var showHeightmapModal by remember { mutableStateOf(false) }
     var showJsonModal by remember { mutableStateOf(false) }
     var showExportModal by remember { mutableStateOf(false) }
     var showRecoveryDialog by remember { mutableStateOf(false) }
+    var showSavePrefabDialog by remember { mutableStateOf(false) }
 
     // Pending parameters for SAF callbacks
     var pendingImportWorldSize by remember { mutableFloatStateOf(2450.0f) }
@@ -139,8 +148,10 @@ fun MapEditorScreen(
         canRedo = NativeBridge.mapCanRedo()
         val prevSel = selectedPropId
         selectedPropId = NativeBridge.mapGetSelectedPropId()
+        selectedPropIds = NativeBridge.mapGetSelectedPropIds()
         propsList = MapLayoutSerializer.parsePropsJson(NativeBridge.mapGetPropsJson())
-        if (selectedPropId != 0 && selectedPropId != prevSel && !isPreviewPlaying) {
+        prefabsList = MapLayoutSerializer.parsePrefabsJson(NativeBridge.mapGetPrefabsJson())
+        if ((selectedPropId != 0 && selectedPropId != prevSel || selectedPropIds.size > 1) && !isPreviewPlaying) {
             rightDockOpen = true
         }
         if (toolMode == MapToolMode.RULER) {
@@ -152,6 +163,7 @@ fun MapEditorScreen(
         NativeBridge.mapSetToolMode(if (isPreviewPlaying) MapToolMode.CAMERA.nativeId else toolMode.nativeId)
         val nativeSculpt = if (toolMode == MapToolMode.PAINT) 7 else sculptBrush.nativeId
         NativeBridge.mapSetBrush(nativeSculpt, brushSizeMeters, brushStrength, brushFalloff, selectedSplatLayer)
+        NativeBridge.mapSetPlacementOptions(randomRotScaleOnPlace, autoAlignSlope, multiSelectMode)
         NativeBridge.mapSetPerfSettings(
             lowPoly = lowPolyPreview,
             lowRam = lowRamSafeMode,
@@ -262,7 +274,7 @@ fun MapEditorScreen(
     LaunchedEffect(
         toolMode, sculptBrush, brushSizeMeters, brushStrength, brushFalloff,
         selectedSplatLayer, lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
-        visualSettings, isPreviewPlaying
+        visualSettings, isPreviewPlaying, randomRotScaleOnPlace, autoAlignSlope, multiSelectMode
     ) {
         pushNativeSettings()
     }
@@ -558,7 +570,10 @@ fun MapEditorScreen(
                         }
                     },
                     onTogglePreview = { isPreviewPlaying = !isPreviewPlaying },
-                    onSelectToolMode = { mode -> toolMode = mode },
+                    onSelectToolMode = { mode ->
+                        toolMode = mode
+                        if (mode != MapToolMode.SELECT) marqueeBoxMode = false
+                    },
                     onUndo = {
                         if (NativeBridge.mapUndo()) {
                             isDirty = true
@@ -619,8 +634,10 @@ fun MapEditorScreen(
                 lowRamSafeMode = lowRamSafeMode,
                 doubleTapFocusEnabled = isPreviewPlaying || (
                     toolMode != MapToolMode.PLACE &&
-                        toolMode != MapToolMode.RULER
+                        toolMode != MapToolMode.RULER &&
+                        !marqueeBoxMode
                     ),
+                marqueeBoxMode = !isPreviewPlaying && marqueeBoxMode,
                 onInteractionFinished = {
                     isDirty = true
                     syncStateFromNative()
@@ -673,8 +690,9 @@ fun MapEditorScreen(
                             }
                         }
 
-                        // Quick Focus & Brush Camera Controls Pill
+                        // Quick Focus & Selection Controls Pill
                         Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -686,11 +704,46 @@ fun MapEditorScreen(
                             )
                             if (selectedProp != null) {
                                 ViewportQuickPill(
-                                    label = "Focus ${selectedProp.name.take(10)}",
+                                    label = "Focus ${selectedProp.name.take(8)}",
                                     icon = Icons.Default.CenterFocusStrong,
                                     accent = GodotHudColors.BlueAccent,
                                     onClick = { NativeBridge.mapFocusSelected() }
                                 )
+                            }
+                            if (!isPreviewPlaying) {
+                                ViewportQuickPill(
+                                    label = if (marqueeBoxMode) "Box Select ON" else "Box Select",
+                                    icon = Icons.Default.SelectAll,
+                                    accent = if (marqueeBoxMode) GodotHudColors.CyanGlow else GodotHudColors.TextMuted,
+                                    onClick = {
+                                        marqueeBoxMode = !marqueeBoxMode
+                                        if (marqueeBoxMode) {
+                                            multiSelectMode = true
+                                            if (toolMode == MapToolMode.SCULPT || toolMode == MapToolMode.PAINT) {
+                                                toolMode = MapToolMode.SELECT
+                                            }
+                                        }
+                                    }
+                                )
+                                ViewportQuickPill(
+                                    label = if (selectedPropIds.size > 1) "Multi (${selectedPropIds.size})" else if (multiSelectMode) "Multi ON" else "Multi",
+                                    icon = Icons.Default.Layers,
+                                    accent = if (multiSelectMode) GodotHudColors.CyanGlow else GodotHudColors.TextMuted,
+                                    onClick = { multiSelectMode = !multiSelectMode }
+                                )
+                                if (selectedPropIds.size > 1) {
+                                    ViewportQuickPill(
+                                        label = "Copy Group",
+                                        icon = Icons.Default.ContentCopy,
+                                        accent = GodotHudColors.SuccessGreen,
+                                        onClick = {
+                                            if (NativeBridge.mapDuplicateSelectedGroup(8f, 8f) > 0) {
+                                                isDirty = true
+                                                syncStateFromNative()
+                                            }
+                                        }
+                                    )
+                                }
                             }
                             if (toolMode == MapToolMode.SCULPT || toolMode == MapToolMode.PAINT) {
                                 ViewportQuickPill(
@@ -767,15 +820,21 @@ fun MapEditorScreen(
                             SceneTreeGlassDock(
                                 propsList = propsList,
                                 selectedPropId = selectedPropId,
+                                selectedPropIds = selectedPropIds.toSet(),
+                                multiSelectMode = multiSelectMode,
                                 worldSizeMeters = worldSizeMeters,
                                 opacity = leftDockOpacity,
                                 miniMode = leftDockMini,
                                 onOpacityChange = { leftDockOpacity = it },
                                 onToggleMiniMode = { leftDockMini = !leftDockMini },
+                                onToggleMultiSelectMode = { multiSelectMode = !multiSelectMode },
                                 onCollapse = { leftDockOpen = false },
                                 onFocusIslandOverview = { NativeBridge.mapFocusIslandOverview() },
                                 onSelectProp = { id ->
-                                    if (NativeBridge.mapSelectProp(id)) {
+                                    if (multiSelectMode) {
+                                        NativeBridge.mapTogglePropSelection(id)
+                                        syncStateFromNative()
+                                    } else if (NativeBridge.mapSelectProp(id)) {
                                         syncStateFromNative()
                                     }
                                 },
@@ -831,6 +890,7 @@ fun MapEditorScreen(
                         if (rightDockOpen) {
                             InspectorGlassDock(
                                 selectedProp = selectedProp,
+                                selectedPropIds = selectedPropIds.toSet(),
                                 brushSizeMeters = brushSizeMeters,
                                 brushStrength = brushStrength,
                                 brushFalloff = brushFalloff,
@@ -853,7 +913,13 @@ fun MapEditorScreen(
                                 },
                                 onFocusSelected = { NativeBridge.mapFocusSelected() },
                                 onSnapToGround = {
-                                    if (NativeBridge.mapSnapSelectedPropToTerrain()) {
+                                    if (NativeBridge.mapSnapSelectedPropsToTerrain(alignToSlope = false)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onSnapAndAlignSelected = {
+                                    if (NativeBridge.mapSnapSelectedPropsToTerrain(alignToSlope = true)) {
                                         isDirty = true
                                         syncStateFromNative()
                                     }
@@ -869,6 +935,35 @@ fun MapEditorScreen(
                                         isDirty = true
                                         syncStateFromNative()
                                     }
+                                },
+                                onDuplicateGroup = {
+                                    if (NativeBridge.mapDuplicateSelectedGroup(8f, 8f) > 0) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onSaveSelectionAsPrefab = { showSavePrefabDialog = true },
+                                onRotateGroupY = { deg ->
+                                    if (NativeBridge.mapRotateSelectedGroupY(deg)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onScaleGroup = { factor ->
+                                    if (NativeBridge.mapScaleSelectedGroup(factor)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onDeleteGroup = {
+                                    if (NativeBridge.mapDeleteSelectedGroup() > 0) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onClearSelection = {
+                                    NativeBridge.mapClearPropSelection()
+                                    syncStateFromNative()
                                 },
                                 onTransformUpdate = { px, py, pz, rx, ry, rz, sx, sy, sz ->
                                     NativeBridge.mapUpdateSelectedPropTransform(px, py, pz, rx, ry, rz, sx, sy, sz)
@@ -916,16 +1011,34 @@ fun MapEditorScreen(
                         selectedSplatLayer = selectedSplatLayer,
                         activePlacementAsset = activePlacementAsset,
                         customAssets = customAssets,
-                        onSelectToolMode = { toolMode = it },
+                        prefabsList = prefabsList,
+                        selectedCount = selectedPropIds.size,
+                        randomRotScaleOnPlace = randomRotScaleOnPlace,
+                        autoAlignSlope = autoAlignSlope,
+                        onSelectToolMode = { mode ->
+                            toolMode = mode
+                            marqueeBoxMode = false
+                        },
                         onSelectSculptBrush = { sculptBrush = it },
                         onBrushFalloffChange = { brushFalloff = it },
                         onBrushSizeChange = { brushSizeMeters = it },
                         onBrushStrengthChange = { brushStrength = it },
                         onSelectSplatLayer = { selectedSplatLayer = it },
+                        onToggleRandomRotScale = { randomRotScaleOnPlace = !randomRotScaleOnPlace },
+                        onToggleAutoAlignSlope = { autoAlignSlope = !autoAlignSlope },
+                        onSaveGroupPrefab = { showSavePrefabDialog = true },
+                        onDeletePrefab = { id ->
+                            if (NativeBridge.mapDeletePrefab(id)) {
+                                if (activePlacementAsset == "prefab:$id") activePlacementAsset = "house"
+                                isDirty = true
+                                syncStateFromNative()
+                            }
+                        },
                         onSelectPlacementAsset = { assetId ->
                             activePlacementAsset = assetId
                             NativeBridge.mapSetActivePlacementAsset(assetId)
                             toolMode = MapToolMode.PLACE
+                            marqueeBoxMode = false
                         },
                         onPickGltf = { pickGltfLauncher.launch(arrayOf("*/*")) },
                         onPickHeightmap = { showHeightmapModal = true },
@@ -1118,6 +1231,54 @@ fun MapEditorScreen(
             }
         )
     }
+
+    if (showSavePrefabDialog) {
+        var prefabTitle by remember { mutableStateOf("Compound_${prefabsList.size + 1}") }
+        AlertDialog(
+            onDismissRequest = { showSavePrefabDialog = false },
+            containerColor = GodotHudColors.CharcoalSurface,
+            title = { Text("Save Group as Prefab", color = GodotHudColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saves ${selectedPropIds.size.coerceAtLeast(1)} selected object(s) as a reusable town/compound prefab.",
+                        color = GodotHudColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = prefabTitle,
+                        onValueChange = { prefabTitle = it },
+                        singleLine = true,
+                        label = { Text("Prefab Name") }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = prefabTitle.trim().ifBlank { "Compound_${prefabsList.size + 1}" }
+                        val id = "pf_${System.currentTimeMillis()}"
+                        if (NativeBridge.mapSaveSelectionAsPrefab(id, name)) {
+                            activePlacementAsset = "prefab:$id"
+                            NativeBridge.mapSetActivePlacementAsset("prefab:$id")
+                            isDirty = true
+                            syncStateFromNative()
+                            Toast.makeText(context, "Saved '$name' — tap Assets to place anytime!", Toast.LENGTH_SHORT).show()
+                        }
+                        showSavePrefabDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GodotHudColors.CyanGlow)
+                ) {
+                    Text("Save Prefab", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSavePrefabDialog = false }) {
+                    Text("Cancel", color = GodotHudColors.TextMuted)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1176,12 +1337,20 @@ private fun BottomGlassToolBar(
     selectedSplatLayer: Int,
     activePlacementAsset: String,
     customAssets: List<CustomModelEntry>,
+    prefabsList: List<MapPrefabUiItem>,
+    selectedCount: Int,
+    randomRotScaleOnPlace: Boolean,
+    autoAlignSlope: Boolean,
     onSelectToolMode: (MapToolMode) -> Unit,
     onSelectSculptBrush: (MapSculptBrush) -> Unit,
     onBrushFalloffChange: (Int) -> Unit,
     onBrushSizeChange: (Float) -> Unit,
     onBrushStrengthChange: (Float) -> Unit,
     onSelectSplatLayer: (Int) -> Unit,
+    onToggleRandomRotScale: () -> Unit,
+    onToggleAutoAlignSlope: () -> Unit,
+    onSaveGroupPrefab: () -> Unit,
+    onDeletePrefab: (String) -> Unit,
     onSelectPlacementAsset: (String) -> Unit,
     onPickGltf: () -> Unit,
     onPickHeightmap: () -> Unit,
@@ -1361,6 +1530,58 @@ private fun BottomGlassToolBar(
                         add("rock" to "Rock")
                         add("character" to "Character (Anim)")
                         customAssets.forEach { add(it.assetId to it.displayName) }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = randomRotScaleOnPlace,
+                            onClick = onToggleRandomRotScale,
+                            label = { Text("Rnd Rot/Scale", fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                        FilterChip(
+                            selected = autoAlignSlope,
+                            onClick = onToggleAutoAlignSlope,
+                            label = { Text("Align Slope", fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                        if (selectedCount > 0) {
+                            OutlinedButton(
+                                onClick = onSaveGroupPrefab,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("Save Prefab ($selectedCount)", fontSize = 10.sp, color = GodotHudColors.CyanGlow)
+                            }
+                        }
+                        prefabsList.forEach { pf ->
+                            val pfAssetId = "prefab:${pf.id}"
+                            val active = activePlacementAsset == pfAssetId && toolMode == MapToolMode.PLACE
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) GodotHudColors.CyanGlow.copy(alpha = 0.22f) else GodotHudColors.CharcoalSurface)
+                                    .border(1.dp, if (active) GodotHudColors.CyanGlow else GodotHudColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { onSelectPlacementAsset(pfAssetId) }
+                                    .padding(horizontal = 7.dp)
+                            ) {
+                                Text("${pf.name} (${pf.itemCount})", color = GodotHudColors.CyanGlow, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Delete Prefab",
+                                    tint = GodotHudColors.TextMuted,
+                                    modifier = Modifier.size(12.dp).clickable { onDeletePrefab(pf.id) }
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier

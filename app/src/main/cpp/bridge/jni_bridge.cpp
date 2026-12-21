@@ -989,4 +989,205 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetRulerState(
     env->SetFloatArrayRegion(outData, 0, 11, buf);
 }
 
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetPlacementOptions(
+    JNIEnv*, jobject, jboolean randomRotScale, jboolean autoAlignSlope, jboolean multiSelectMode) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetPlacementOptions(
+        randomRotScale == JNI_TRUE, autoAlignSlope == JNI_TRUE, multiSelectMode == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSelectPropsByIds(
+    JNIEnv* env, jobject, jintArray ids) {
+    std::vector<uint32_t> vec;
+    if (ids) {
+        jsize n = env->GetArrayLength(ids);
+        jint* ptr = env->GetIntArrayElements(ids, nullptr);
+        if (ptr) {
+            vec.reserve(static_cast<size_t>(n));
+            for (jsize i = 0; i < n; ++i) {
+                if (ptr[i] > 0) vec.push_back(static_cast<uint32_t>(ptr[i]));
+            }
+            env->ReleaseIntArrayElements(ids, ptr, JNI_ABORT);
+        }
+    }
+    qivforge::mapeditor::MapEditorRuntime::Instance().SelectPropsByIds(vec);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapTogglePropSelection(
+    JNIEnv*, jobject, jint propId) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().TogglePropSelection(
+        static_cast<uint32_t>(propId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSelectPropsInRect(
+    JNIEnv*, jobject, jfloat minX, jfloat minY, jfloat maxX, jfloat maxY, jboolean additive) {
+    return static_cast<jint>(qivforge::mapeditor::MapEditorRuntime::Instance().SelectPropsInScreenRect(
+        minX, minY, maxX, maxY, additive == JNI_TRUE));
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapClearPropSelection(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().ClearPropSelection();
+}
+
+JNIEXPORT jintArray JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetSelectedPropIds(JNIEnv* env, jobject) {
+    auto ids = qivforge::mapeditor::MapEditorRuntime::Instance().GetSelectedPropIds();
+    jintArray arr = env->NewIntArray(static_cast<jsize>(ids.size()));
+    if (arr && !ids.empty()) {
+        std::vector<jint> tmp(ids.size());
+        for (size_t i = 0; i < ids.size(); ++i) tmp[i] = static_cast<jint>(ids[i]);
+        env->SetIntArrayRegion(arr, 0, static_cast<jsize>(tmp.size()), tmp.data());
+    }
+    return arr;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDuplicateSelectedGroup(
+    JNIEnv*, jobject, jfloat offsetX, jfloat offsetZ) {
+    return static_cast<jint>(qivforge::mapeditor::MapEditorRuntime::Instance().DuplicateSelectedGroup(
+        offsetX, offsetZ));
+}
+
+JNIEXPORT jint JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDeleteSelectedGroup(JNIEnv*, jobject) {
+    return static_cast<jint>(qivforge::mapeditor::MapEditorRuntime::Instance().DeleteSelectedGroup());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSnapSelectedPropsToTerrain(
+    JNIEnv*, jobject, jboolean alignToSlope) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().SnapSelectedPropsToTerrain(
+        alignToSlope == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapRotateSelectedGroupY(
+    JNIEnv*, jobject, jfloat deltaDeg) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().RotateSelectedGroupY(deltaDeg)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapScaleSelectedGroup(
+    JNIEnv*, jobject, jfloat factor) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().ScaleSelectedGroup(factor)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSaveSelectionAsPrefab(
+    JNIEnv* env, jobject, jstring prefabId, jstring prefabName) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().SaveSelectionAsPrefab(
+        JStringToStd(env, prefabId), JStringToStd(env, prefabName)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapPlacePrefabAt(
+    JNIEnv* env, jobject, jstring prefabId, jfloat worldX, jfloat worldZ, jboolean atCameraTarget) {
+    auto& rt = qivforge::mapeditor::MapEditorRuntime::Instance();
+    float px = worldX, pz = worldZ;
+    if (atCameraTarget == JNI_TRUE) {
+        float cam[6];
+        rt.GetCameraState(cam);
+        px = cam[0];
+        pz = cam[2];
+    }
+    return static_cast<jint>(rt.PlacePrefabAt(JStringToStd(env, prefabId), px, pz));
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetPrefabsJson(JNIEnv* env, jobject) {
+    auto prefabs = qivforge::mapeditor::MapEditorRuntime::Instance().GetPrefabs();
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(4) << "[";
+    for (size_t i = 0; i < prefabs.size(); ++i) {
+        const auto& pf = prefabs[i];
+        if (i > 0) ss << ",";
+        ss << "{\"id\":\"" << EscapeJsonStr(pf.id) << "\""
+           << ",\"name\":\"" << EscapeJsonStr(pf.name) << "\""
+           << ",\"items\":[";
+        for (size_t j = 0; j < pf.items.size(); ++j) {
+            const auto& it = pf.items[j];
+            if (j > 0) ss << ",";
+            ss << "{\"assetId\":\"" << EscapeJsonStr(it.assetId) << "\""
+               << ",\"name\":\"" << EscapeJsonStr(it.name) << "\""
+               << ",\"category\":\"" << EscapeJsonStr(it.category) << "\""
+               << ",\"relPos\":[" << it.relPos[0] << "," << it.relPos[1] << "," << it.relPos[2] << "]"
+               << ",\"rot\":[" << it.rot[0] << "," << it.rot[1] << "," << it.rot[2] << "]"
+               << ",\"scale\":[" << it.scale[0] << "," << it.scale[1] << "," << it.scale[2] << "]}";
+        }
+        ss << "]}";
+    }
+    ss << "]";
+    return env->NewStringUTF(ss.str().c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapClearPrefabs(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().RestorePrefabs({});
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapAddRestoredPrefab(
+    JNIEnv* env, jobject, jstring prefabId, jstring prefabName,
+    jobjectArray assetIds, jobjectArray names, jobjectArray categories,
+    jfloatArray relPos3, jfloatArray rots3, jfloatArray scales3) {
+    if (!assetIds || !relPos3 || !rots3 || !scales3) return;
+    jsize count = env->GetArrayLength(assetIds);
+    if (count <= 0) return;
+
+    jfloat* rp = env->GetFloatArrayElements(relPos3, nullptr);
+    jfloat* rt = env->GetFloatArrayElements(rots3, nullptr);
+    jfloat* sc = env->GetFloatArrayElements(scales3, nullptr);
+    jsize rpLen = env->GetArrayLength(relPos3);
+    jsize rtLen = env->GetArrayLength(rots3);
+    jsize scLen = env->GetArrayLength(scales3);
+
+    qivforge::mapeditor::CompoundPrefab pf;
+    pf.id = JStringToStd(env, prefabId);
+    pf.name = JStringToStd(env, prefabName);
+    if (rp && rt && sc) {
+        for (jsize i = 0; i < count; ++i) {
+            if (i * 3 + 2 >= rpLen || i * 3 + 2 >= rtLen || i * 3 + 2 >= scLen) break;
+            qivforge::mapeditor::CompoundPrefabItem item;
+            auto jAsset = static_cast<jstring>(env->GetObjectArrayElement(assetIds, i));
+            item.assetId = JStringToStd(env, jAsset);
+            if (jAsset) env->DeleteLocalRef(jAsset);
+            if (names && i < env->GetArrayLength(names)) {
+                auto jName = static_cast<jstring>(env->GetObjectArrayElement(names, i));
+                item.name = JStringToStd(env, jName);
+                if (jName) env->DeleteLocalRef(jName);
+            }
+            if (categories && i < env->GetArrayLength(categories)) {
+                auto jCat = static_cast<jstring>(env->GetObjectArrayElement(categories, i));
+                item.category = JStringToStd(env, jCat);
+                if (jCat) env->DeleteLocalRef(jCat);
+            }
+            item.relPos[0] = rp[i * 3 + 0]; item.relPos[1] = rp[i * 3 + 1]; item.relPos[2] = rp[i * 3 + 2];
+            item.rot[0] = rt[i * 3 + 0]; item.rot[1] = rt[i * 3 + 1]; item.rot[2] = rt[i * 3 + 2];
+            item.scale[0] = sc[i * 3 + 0]; item.scale[1] = sc[i * 3 + 1]; item.scale[2] = sc[i * 3 + 2];
+            pf.items.push_back(std::move(item));
+        }
+    }
+    if (rp) env->ReleaseFloatArrayElements(relPos3, rp, JNI_ABORT);
+    if (rt) env->ReleaseFloatArrayElements(rots3, rt, JNI_ABORT);
+    if (sc) env->ReleaseFloatArrayElements(scales3, sc, JNI_ABORT);
+
+    auto& runtime = qivforge::mapeditor::MapEditorRuntime::Instance();
+    auto list = runtime.GetPrefabs();
+    list.push_back(std::move(pf));
+    runtime.RestorePrefabs(list);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDeletePrefab(
+    JNIEnv* env, jobject, jstring prefabId) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().DeletePrefab(
+        JStringToStd(env, prefabId)) ? JNI_TRUE : JNI_FALSE;
+}
+
 } // extern "C"

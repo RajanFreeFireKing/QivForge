@@ -51,6 +51,12 @@ data class LoadedMapState(
     val customModels: List<CustomModelEntry>
 )
 
+data class MapPrefabUiItem(
+    val id: String,
+    val name: String,
+    val itemCount: Int
+)
+
 object MapLayoutSerializer {
 
     private const val AUTOSAVE_FILE = "map_autosave.qivmap.json"
@@ -166,6 +172,9 @@ object MapLayoutSerializer {
             val propsJsonStr = NativeBridge.mapGetPropsJson()
             root.put("props", JSONArray(propsJsonStr))
 
+            val prefabsJsonStr = NativeBridge.mapGetPrefabsJson()
+            root.put("prefabs", JSONArray(prefabsJsonStr))
+
             Result.success(root.toString(2))
         } catch (t: Throwable) {
             Result.failure(t)
@@ -259,6 +268,48 @@ object MapLayoutSerializer {
                 }
             }
 
+            // Restore prefabs (compound groups)
+            val prefabsArr = root.optJSONArray("prefabs")
+            if (prefabsArr != null) {
+                NativeBridge.mapClearPrefabs()
+                for (i in 0 until prefabsArr.length()) {
+                    val pfObj = prefabsArr.getJSONObject(i)
+                    val itemsArr = pfObj.optJSONArray("items") ?: continue
+                    val n = itemsArr.length()
+                    if (n == 0) continue
+                    val assetIds = Array(n) { "" }
+                    val names = Array(n) { "" }
+                    val cats = Array(n) { "Props" }
+                    val relPos3 = FloatArray(n * 3)
+                    val rots3 = FloatArray(n * 3)
+                    val scales3 = FloatArray(n * 3) { 1f }
+                    for (k in 0 until n) {
+                        val itObj = itemsArr.getJSONObject(k)
+                        assetIds[k] = itObj.optString("assetId", "house")
+                        names[k] = itObj.optString("name", "Prop")
+                        cats[k] = itObj.optString("category", "Props")
+                        val rp = itObj.optJSONArray("relPos")
+                        val rt = itObj.optJSONArray("rot")
+                        val sc = itObj.optJSONArray("scale")
+                        for (c in 0 until 3) {
+                            relPos3[k * 3 + c] = rp?.optDouble(c, 0.0)?.toFloat() ?: 0f
+                            rots3[k * 3 + c] = rt?.optDouble(c, 0.0)?.toFloat() ?: 0f
+                            scales3[k * 3 + c] = sc?.optDouble(c, 1.0)?.toFloat() ?: 1f
+                        }
+                    }
+                    NativeBridge.mapAddRestoredPrefab(
+                        prefabId = pfObj.optString("id", "prefab_$i"),
+                        prefabName = pfObj.optString("name", "Group_$i"),
+                        assetIds = assetIds,
+                        names = names,
+                        categories = cats,
+                        relPos3 = relPos3,
+                        rots3 = rots3,
+                        scales3 = scales3
+                    )
+                }
+            }
+
             // Restore camera
             val camArr = root.optJSONArray("camera")
             if (camArr != null && camArr.length() >= 6) {
@@ -316,6 +367,27 @@ object MapLayoutSerializer {
                         animPlaying = o.optBoolean("animPlaying", true),
                         animLoop = o.optBoolean("animLoop", true),
                         animTime = o.optDouble("animTime", 0.0).toFloat()
+                    )
+                )
+            }
+            list
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun parsePrefabsJson(jsonStr: String): List<MapPrefabUiItem> {
+        return try {
+            val arr = JSONArray(jsonStr)
+            val list = ArrayList<MapPrefabUiItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val items = o.optJSONArray("items")
+                list.add(
+                    MapPrefabUiItem(
+                        id = o.optString("id", "prefab_$i"),
+                        name = o.optString("name", "Group_$i"),
+                        itemCount = items?.length() ?: 0
                     )
                 )
             }

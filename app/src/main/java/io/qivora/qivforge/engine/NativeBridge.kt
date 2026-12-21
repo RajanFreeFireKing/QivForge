@@ -451,6 +451,69 @@ object NativeBridge {
         return out
     }
 
+    // Phase 2: Multi-Select, Snap & Align, Random Placement, Group Copy-Paste & Prefabs
+    fun mapSetPlacementOptions(randomRotScale: Boolean, autoAlignSlope: Boolean, multiSelectMode: Boolean) {
+        if (isLoaded) nativeMapSetPlacementOptions(randomRotScale, autoAlignSlope, multiSelectMode)
+    }
+
+    fun mapSelectPropsByIds(ids: IntArray) {
+        if (isLoaded) nativeMapSelectPropsByIds(ids)
+    }
+
+    fun mapTogglePropSelection(propId: Int): Boolean =
+        if (isLoaded) nativeMapTogglePropSelection(propId) else false
+
+    fun mapSelectPropsInRect(minX: Float, minY: Float, maxX: Float, maxY: Float, additive: Boolean): Int =
+        if (isLoaded) nativeMapSelectPropsInRect(minX, minY, maxX, maxY, additive) else 0
+
+    fun mapClearPropSelection() {
+        if (isLoaded) nativeMapClearPropSelection()
+    }
+
+    fun mapGetSelectedPropIds(): List<Int> =
+        if (isLoaded) nativeMapGetSelectedPropIds().toList() else emptyList()
+
+    fun mapDuplicateSelectedGroup(offsetX: Float = 8.0f, offsetZ: Float = 8.0f): Int =
+        if (isLoaded) nativeMapDuplicateSelectedGroup(offsetX, offsetZ) else 0
+
+    fun mapDeleteSelectedGroup(): Int =
+        if (isLoaded) nativeMapDeleteSelectedGroup() else 0
+
+    fun mapSnapSelectedPropsToTerrain(alignToSlope: Boolean = false): Boolean =
+        if (isLoaded) nativeMapSnapSelectedPropsToTerrain(alignToSlope) else false
+
+    fun mapRotateSelectedGroupY(deltaDeg: Float): Boolean =
+        if (isLoaded) nativeMapRotateSelectedGroupY(deltaDeg) else false
+
+    fun mapScaleSelectedGroup(factor: Float): Boolean =
+        if (isLoaded) nativeMapScaleSelectedGroup(factor) else false
+
+    fun mapSaveSelectionAsPrefab(prefabId: String, prefabName: String): Boolean =
+        if (isLoaded) nativeMapSaveSelectionAsPrefab(prefabId, prefabName) else false
+
+    fun mapPlacePrefabAt(prefabId: String, worldX: Float = 0f, worldZ: Float = 0f, atCameraTarget: Boolean = true): Int =
+        if (isLoaded) nativeMapPlacePrefabAt(prefabId, worldX, worldZ, atCameraTarget) else 0
+
+    fun mapGetPrefabsJson(): String =
+        if (isLoaded) nativeMapGetPrefabsJson() else "[]"
+
+    fun mapClearPrefabs() {
+        if (isLoaded) nativeMapClearPrefabs()
+    }
+
+    fun mapAddRestoredPrefab(
+        prefabId: String, prefabName: String,
+        assetIds: Array<String>, names: Array<String>, categories: Array<String>,
+        relPos3: FloatArray, rots3: FloatArray, scales3: FloatArray
+    ) {
+        if (isLoaded) {
+            nativeMapAddRestoredPrefab(prefabId, prefabName, assetIds, names, categories, relPos3, rots3, scales3)
+        }
+    }
+
+    fun mapDeletePrefab(prefabId: String): Boolean =
+        if (isLoaded) nativeMapDeletePrefab(prefabId) else false
+
     // External native signatures
     private external fun nativeInit(appName: String, targetFps: Int, useVulkan: Boolean): Int
     private external fun nativeShutdown(): Int
@@ -571,4 +634,25 @@ object NativeBridge {
     private external fun nativeMapExportGlb(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean
     private external fun nativeMapClearRuler()
     private external fun nativeMapGetRulerState(outData: FloatArray)
+    private external fun nativeMapSetPlacementOptions(randomRotScale: Boolean, autoAlignSlope: Boolean, multiSelectMode: Boolean)
+    private external fun nativeMapSelectPropsByIds(ids: IntArray)
+    private external fun nativeMapTogglePropSelection(propId: Int): Boolean
+    private external fun nativeMapSelectPropsInRect(minX: Float, minY: Float, maxX: Float, maxY: Float, additive: Boolean): Int
+    private external fun nativeMapClearPropSelection()
+    private external fun nativeMapGetSelectedPropIds(): IntArray
+    private external fun nativeMapDuplicateSelectedGroup(offsetX: Float, offsetZ: Float): Int
+    private external fun nativeMapDeleteSelectedGroup(): Int
+    private external fun nativeMapSnapSelectedPropsToTerrain(alignToSlope: Boolean): Boolean
+    private external fun nativeMapRotateSelectedGroupY(deltaDeg: Float): Boolean
+    private external fun nativeMapScaleSelectedGroup(factor: Float): Boolean
+    private external fun nativeMapSaveSelectionAsPrefab(prefabId: String, prefabName: String): Boolean
+    private external fun nativeMapPlacePrefabAt(prefabId: String, worldX: Float, worldZ: Float, atCameraTarget: Boolean): Int
+    private external fun nativeMapGetPrefabsJson(): String
+    private external fun nativeMapClearPrefabs()
+    private external fun nativeMapAddRestoredPrefab(
+        prefabId: String, prefabName: String,
+        assetIds: Array<String>, names: Array<String>, categories: Array<String>,
+        relPos3: FloatArray, rots3: FloatArray, scales3: FloatArray
+    )
+    private external fun nativeMapDeletePrefab(prefabId: String): Boolean
 }
