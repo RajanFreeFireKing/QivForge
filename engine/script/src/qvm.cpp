@@ -1,4 +1,5 @@
 #include "qivforge/script/qvm.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 

@@ -4,6 +4,7 @@
 #include "qivforge/script/parser.h"
 #include "qivforge/script/compiler.h"
 #include <algorithm>
+#include <cstring>
 #include <sstream>
 
 namespace qivforge::export_pipeline {

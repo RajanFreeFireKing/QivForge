@@ -613,7 +613,7 @@ fun MapEditorScreen(
                         fps = stats.fps,
                         frameMs = stats.frameMs,
                         drawCalls = stats.drawCalls,
-                        triangles = stats.triangleCount
+                        triangles = stats.triangles
                     )
                 )
 

@@ -4,6 +4,7 @@
 #include "qivforge/terrain/navmesh_baker.h"
 #include <iostream>
 #include <cassert>
+#include <cstring>
 #include <vector>
 #include <chrono>
 
