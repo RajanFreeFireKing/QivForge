@@ -770,6 +770,10 @@ void MapEditorRuntime::OnGlSurfaceCreated() {
     }
 
     CreateProceduralTerrainTexturesLocked();
+    for (int i = 0; i < 4; ++i) {
+        if (m_customLayers[i].enabled) m_customLayers[i].needsUpload = true;
+    }
+    UploadCustomLayerTexturesLocked();
 
     static const float kSkyQuad[12] = {
         -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,
@@ -1036,6 +1040,7 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
     }
 
     if (m_terrain.ConsumeSplatDirty()) UploadSplatTextureLocked();
+    UploadCustomLayerTexturesLocked();
     for (auto& [_, reg] : m_models) UploadModelTexturesAndMeshesLocked(reg);
 
     float eye[3];
@@ -1103,7 +1108,8 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
         glUniform3fv(glGetUniformLocation(m_terrainProgram, "uSunDir"), 1, sunDir);
         glUniform3fv(glGetUniformLocation(m_terrainProgram, "uCamPos"), 1, eye);
         glUniform3fv(glGetUniformLocation(m_terrainProgram, "uBrushPos"), 1, m_brushPreviewPos);
-        glUniform1f(glGetUniformLocation(m_terrainProgram, "uBrushRadius"), m_brush.radiusMeters);
+        float activeRadius = (m_toolMode == EditorToolMode::STAMP) ? m_stampRadiusMeters : m_brush.radiusMeters;
+        glUniform1f(glGetUniformLocation(m_terrainProgram, "uBrushRadius"), activeRadius);
         glUniform1i(glGetUniformLocation(m_terrainProgram, "uCollisionHeatmap"), m_visual.collisionHeatmap ? 1 : 0);
         glUniform1f(glGetUniformLocation(m_terrainProgram, "uMaxWalkCos"), std::cos(m_visual.maxWalkableSlopeDeg * kDegToRad));
         glUniform1f(glGetUniformLocation(m_terrainProgram, "uFogDensity"), m_visual.fogDensity);
@@ -1117,6 +1123,10 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
         float bColor[3] = {0.15f, 0.92f, 1.0f};
         if (m_toolMode == EditorToolMode::PAINT) {
             bColor[0] = 0.95f; bColor[1] = 0.35f; bColor[2] = 0.90f;
+        } else if (m_toolMode == EditorToolMode::STAMP) {
+            bColor[0] = 1.0f; bColor[1] = 0.80f; bColor[2] = 0.18f;
+        } else if (m_toolMode == EditorToolMode::SCATTER) {
+            bColor[0] = 0.22f; bColor[1] = 0.92f; bColor[2] = 0.45f;
         } else if (m_brush.tool == terrain::SculptTool::LOWER) {
             bColor[0] = 1.0f; bColor[1] = 0.45f; bColor[2] = 0.15f;
         } else if (m_brush.tool == terrain::SculptTool::FLATTEN) {
@@ -1429,6 +1439,9 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
     // 3D Interactive Transform Gizmo (Red X, Green Y, Blue Z) for Unlocked Selection
     DrawTransformGizmoLocked(eye, viewProj, drawCalls);
 
+    // 3D Terrain-Conforming Brush Preview Ring (Sculpt, Paint, Stamp, Scatter)
+    DrawBrushPreviewRingLocked(viewProj, drawCalls);
+
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
@@ -1447,8 +1460,15 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
 void MapEditorRuntime::SetToolMode(EditorToolMode mode) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_toolMode = mode;
-    if (mode != EditorToolMode::SCULPT && mode != EditorToolMode::PAINT &&
-        mode != EditorToolMode::STAMP && mode != EditorToolMode::SCATTER) {
+    if (mode == EditorToolMode::SCULPT || mode == EditorToolMode::PAINT ||
+        mode == EditorToolMode::STAMP || mode == EditorToolMode::SCATTER) {
+        m_brushPreviewVisible = true;
+        if (m_brushPreviewPos[0] <= 0.1f && m_brushPreviewPos[2] <= 0.1f) {
+            m_brushPreviewPos[0] = m_camTarget[0];
+            m_brushPreviewPos[2] = m_camTarget[2];
+            m_brushPreviewPos[1] = m_terrain.GetHeightAt(m_camTarget[0], m_camTarget[2]);
+        }
+    } else {
         m_brushPreviewVisible = false;
     }
 }
@@ -1459,14 +1479,24 @@ EditorToolMode MapEditorRuntime::GetToolMode() const {
 }
 
 void MapEditorRuntime::SetBrushSettings(int32_t sculptTool, float radiusMeters, float strength,
-                                        int32_t falloff, int32_t paintLayer) {
+                                        int32_t falloff, int32_t paintLayer, int32_t brushShape) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_brush.tool = static_cast<terrain::SculptTool>(std::clamp(sculptTool, 0, 8));
     m_brush.radiusMeters = std::clamp(radiusMeters, 1.0f, 300.0f);
     m_brush.strength = std::clamp(strength, 0.05f, 1.0f);
     m_brush.falloff = static_cast<terrain::FalloffType>(std::clamp(falloff, 0, 2));
+    m_brush.shape = static_cast<terrain::BrushShape>(std::clamp(brushShape, 0, 1));
     m_brush.targetLayer = std::clamp(paintLayer, 0, 3);
     m_brush.autoSampleTarget = true;
+}
+
+void MapEditorRuntime::SetStampSettings(int32_t stampShape, float radiusMeters,
+                                        float heightMeters, float rotationDeg) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_stampShape = std::clamp(stampShape, 0, 3);
+    m_stampRadiusMeters = std::clamp(radiusMeters, 8.0f, 350.0f);
+    m_stampHeightMeters = std::clamp(heightMeters, 2.0f, 200.0f);
+    m_stampRotationDeg = rotationDeg;
 }
 
 void MapEditorRuntime::SetPerfSettings(const MapPerfSettings& settings) {
@@ -1475,6 +1505,10 @@ void MapEditorRuntime::SetPerfSettings(const MapPerfSettings& settings) {
     m_perf = settings;
     if (ramChanged && m_glReady) {
         CreateProceduralTerrainTexturesLocked();
+        for (int i = 0; i < 4; ++i) {
+            if (m_customLayers[i].enabled) m_customLayers[i].needsUpload = true;
+        }
+        UploadCustomLayerTexturesLocked();
         UploadSplatTextureLocked();
     }
 }
@@ -1509,7 +1543,8 @@ MapStatsSnapshot MapEditorRuntime::GetStats() const {
 }
 
 bool MapEditorRuntime::ImportHeightmapGrid(const float* normalized01, int32_t width, int32_t height,
-                                           float worldSizeMeters, float minHeight, float maxHeight) {
+                                           float worldSizeMeters, float minHeight, float maxHeight,
+                                           bool applyGaussianSmooth) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     terrain::MapTerrainConfig cfg;
     cfg.worldSizeMeters = std::max(64.0f, worldSizeMeters);
@@ -1524,6 +1559,10 @@ bool MapEditorRuntime::ImportHeightmapGrid(const float* normalized01, int32_t wi
         return false;
     }
 
+    if (applyGaussianSmooth) {
+        m_terrain.SmoothEntireTerrainGaussian(1);
+    }
+
     m_undoTimeline.clear();
     m_redoTimeline.clear();
     for (auto& p : m_props) {
@@ -1536,6 +1575,74 @@ bool MapEditorRuntime::ImportHeightmapGrid(const float* normalized01, int32_t wi
     }
     FocusCameraOnCenter();
     return true;
+}
+
+bool MapEditorRuntime::SmoothTerrainGaussian(int32_t passes) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_terrain.BeginStroke();
+    m_terrain.SmoothEntireTerrainGaussian(passes);
+    if (m_terrain.EndStroke() != nullptr) {
+        PushTerrainUndoRecordLocked();
+        return true;
+    }
+    return false;
+}
+
+bool MapEditorRuntime::ApplyStampAt(float worldX, float worldZ, bool atCameraTarget) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    float sx = atCameraTarget ? m_camTarget[0] : worldX;
+    float sz = atCameraTarget ? m_camTarget[2] : worldZ;
+    m_brushPreviewPos[0] = sx;
+    m_brushPreviewPos[2] = sz;
+    m_brushPreviewPos[1] = m_terrain.GetHeightAt(sx, sz);
+
+    m_terrain.BeginStroke();
+    m_terrain.ApplyTerrainStamp(
+        sx, sz,
+        static_cast<terrain::StampShape>(m_stampShape),
+        m_stampRadiusMeters,
+        m_stampHeightMeters,
+        m_stampRotationDeg
+    );
+    if (m_terrain.EndStroke() != nullptr) {
+        PushTerrainUndoRecordLocked();
+        return true;
+    }
+    return false;
+}
+
+bool MapEditorRuntime::SetLayerCustomTextureRgba(int32_t layerIdx, int32_t width, int32_t height,
+                                                 const uint8_t* rgba, size_t byteLen) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (layerIdx < 0 || layerIdx >= 4 || width <= 0 || height <= 0 || !rgba) return false;
+    size_t expected = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    if (byteLen < expected) return false;
+    auto& cl = m_customLayers[layerIdx];
+    cl.width = width;
+    cl.height = height;
+    cl.rgba.assign(rgba, rgba + expected);
+    cl.enabled = true;
+    cl.needsUpload = true;
+    return true;
+}
+
+void MapEditorRuntime::ResetLayerCustomTexture(int32_t layerIdx) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (layerIdx < 0 || layerIdx >= 4) return;
+    m_customLayers[layerIdx] = CustomLayerTexture{};
+    if (m_glReady) {
+        CreateProceduralTerrainTexturesLocked();
+        for (int i = 0; i < 4; ++i) {
+            if (m_customLayers[i].enabled) m_customLayers[i].needsUpload = true;
+        }
+        UploadCustomLayerTexturesLocked();
+    }
+}
+
+bool MapEditorRuntime::HasCustomLayerTexture(int32_t layerIdx) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (layerIdx < 0 || layerIdx >= 4) return false;
+    return m_customLayers[layerIdx].enabled;
 }
 
 void MapEditorRuntime::ResetSampleMap(float worldSizeMeters) {
@@ -1904,6 +2011,27 @@ void MapEditorRuntime::OnTouchTap(float normX, float normY) {
         float hx, hy, hz;
         if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
             PlacePropAt(m_activePlacementAsset, SnapValueIfEnabled(hx), SnapValueIfEnabled(hz));
+        }
+        return;
+    }
+
+    if (m_toolMode == EditorToolMode::STAMP) {
+        float hx, hy, hz;
+        if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            ApplyStampAt(hx, hz, false);
+        }
+        return;
+    }
+
+    if (m_toolMode == EditorToolMode::SCULPT || m_toolMode == EditorToolMode::PAINT) {
+        float hx, hy, hz;
+        if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 6000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            m_brushPreviewPos[0] = hx; m_brushPreviewPos[1] = hy; m_brushPreviewPos[2] = hz;
+            m_terrain.BeginStroke();
+            m_terrain.ApplyBrush(hx, hz, m_brush, 0.025f);
+            if (m_terrain.EndStroke() != nullptr) PushTerrainUndoRecordLocked();
         }
         return;
     }
@@ -2374,6 +2502,89 @@ void MapEditorRuntime::DrawTransformGizmoLocked(const float eye[3],
 
     glDisableVertexAttribArray(0);
     glEnable(GL_DEPTH_TEST);
+}
+
+void MapEditorRuntime::DrawBrushPreviewRingLocked(const std::array<float, 16>& viewProj,
+                                                  uint32_t& drawCalls) {
+    if (!m_brushPreviewVisible) return;
+    if (m_toolMode != EditorToolMode::SCULPT && m_toolMode != EditorToolMode::PAINT &&
+        m_toolMode != EditorToolMode::STAMP && m_toolMode != EditorToolMode::SCATTER) {
+        return;
+    }
+
+    float r = (m_toolMode == EditorToolMode::STAMP) ? m_stampRadiusMeters : m_brush.radiusMeters;
+    if (r < 0.25f) return;
+
+    constexpr int kSegs = 48;
+    float ring[kSegs * 3];
+    for (int i = 0; i < kSegs; ++i) {
+        float a = (2.0f * kPi * i) / kSegs;
+        float wx = m_brushPreviewPos[0] + std::cos(a) * r;
+        float wz = m_brushPreviewPos[2] + std::sin(a) * r;
+        float wy = m_terrain.GetHeightAt(wx, wz) + 0.45f;
+        ring[i * 3 + 0] = wx;
+        ring[i * 3 + 1] = wy;
+        ring[i * 3 + 2] = wz;
+    }
+
+    glUseProgram(m_wireProgram);
+    glUniformMatrix4fv(glGetUniformLocation(m_wireProgram, "uMVP"), 1, GL_FALSE, viewProj.data());
+    GLint uColLoc = glGetUniformLocation(m_wireProgram, "uColor");
+    if (m_toolMode == EditorToolMode::PAINT) {
+        glUniform4f(uColLoc, 0.96f, 0.35f, 0.92f, 1.0f);
+    } else if (m_toolMode == EditorToolMode::STAMP) {
+        glUniform4f(uColLoc, 1.0f, 0.84f, 0.20f, 1.0f);
+    } else if (m_toolMode == EditorToolMode::SCATTER) {
+        glUniform4f(uColLoc, 0.20f, 0.94f, 0.46f, 1.0f);
+    } else {
+        glUniform4f(uColLoc, 0.14f, 0.92f, 1.0f, 1.0f);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(ring), ring, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+    glLineWidth(4.0f);
+    glDrawArrays(GL_LINE_LOOP, 0, kSegs);
+    drawCalls++;
+
+    // In Stamp mode draw orientation crosshair inside ring to show Ridge rotation
+    if (m_toolMode == EditorToolMode::STAMP) {
+        float rr = m_stampRotationDeg * kDegToRad;
+        float dx = std::cos(rr) * r * 0.85f;
+        float dz = std::sin(rr) * r * 0.85f;
+        float cy = m_terrain.GetHeightAt(m_brushPreviewPos[0], m_brushPreviewPos[2]) + 0.55f;
+        float cross[4 * 3] = {
+            m_brushPreviewPos[0] - dx, cy, m_brushPreviewPos[2] - dz,
+            m_brushPreviewPos[0] + dx, cy, m_brushPreviewPos[2] + dz,
+            m_brushPreviewPos[0] + dz * 0.35f, cy, m_brushPreviewPos[2] - dx * 0.35f,
+            m_brushPreviewPos[0] - dz * 0.35f, cy, m_brushPreviewPos[2] + dx * 0.35f
+        };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(cross), cross, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINES, 0, 4);
+        drawCalls++;
+    }
+
+    glDisableVertexAttribArray(0);
+}
+
+void MapEditorRuntime::UploadCustomLayerTexturesLocked() {
+    if (!m_glReady) return;
+    for (int i = 0; i < 4; ++i) {
+        auto& cl = m_customLayers[i];
+        if (!cl.enabled || !cl.needsUpload || cl.rgba.empty() || cl.width <= 0 || cl.height <= 0) continue;
+        if (m_layerTextures[i]) glDeleteTextures(1, &m_layerTextures[i]);
+        glGenTextures(1, &m_layerTextures[i]);
+        glBindTexture(GL_TEXTURE_2D, m_layerTextures[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, cl.width, cl.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, cl.rgba.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        cl.needsUpload = false;
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, float z) {

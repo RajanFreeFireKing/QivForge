@@ -1,9 +1,11 @@
 package io.qivora.qivforge
 
 import io.qivora.qivforge.engine.NativeBridge
+import io.qivora.qivforge.mapeditor.BrushShapeMode
 import io.qivora.qivforge.mapeditor.CustomModelEntry
 import io.qivora.qivforge.mapeditor.MapLayoutSerializer
 import io.qivora.qivforge.mapeditor.MapToolMode
+import io.qivora.qivforge.mapeditor.StampPreset
 import io.qivora.qivforge.mapeditor.parseRulerState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -95,6 +97,23 @@ class MapEditorTest {
             assertFalse(NativeBridge.mapScaleSelectedGroup(1.1f))
             assertFalse(NativeBridge.mapSaveSelectionAsPrefab("pf_1", "Compound_1"))
             assertEquals("[]", NativeBridge.mapGetPrefabsJson())
+        }
+    }
+
+    @Test
+    fun testPhase3StampGaussianAndCustomTextureHostSafety() {
+        assertEquals(0, BrushShapeMode.SOFT_CIRCLE.nativeId)
+        assertEquals(1, BrushShapeMode.NOISE_BRUSH.nativeId)
+        assertEquals(8, MapToolMode.STAMP.nativeId)
+        assertEquals(4, StampPreset.entries.size)
+
+        if (!NativeBridge.isNativeLoaded()) {
+            NativeBridge.mapSetBrush(0, 40f, 0.7f, 0, 1, BrushShapeMode.NOISE_BRUSH.nativeId)
+            NativeBridge.mapSetStampSettings(StampPreset.RIDGE.nativeId, 90f, 50f, 45f)
+            assertFalse(NativeBridge.mapSmoothTerrainGaussian(1))
+            assertFalse(NativeBridge.mapApplyStampAt(0f, 0f, atCameraTarget = true))
+            assertFalse(NativeBridge.mapHasCustomLayerTexture(0))
+            assertTrue(NativeBridge.mapSetLayerCustomTextureRgba(0, 4, 4, ByteArray(64)))
         }
     }
 

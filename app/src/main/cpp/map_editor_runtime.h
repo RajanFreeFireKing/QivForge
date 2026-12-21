@@ -112,16 +112,25 @@ public:
     void SetToolMode(EditorToolMode mode);
     [[nodiscard]] EditorToolMode GetToolMode() const;
 
-    void SetBrushSettings(int32_t sculptTool, float radiusMeters, float strength, int32_t falloff, int32_t paintLayer);
+    void SetBrushSettings(int32_t sculptTool, float radiusMeters, float strength,
+                          int32_t falloff, int32_t paintLayer, int32_t brushShape = 0);
+    void SetStampSettings(int32_t stampShape, float radiusMeters, float heightMeters, float rotationDeg);
     void SetPerfSettings(const MapPerfSettings& settings);
     [[nodiscard]] MapPerfSettings GetPerfSettings() const;
     void SetVisualSettings(const MapVisualSettings& settings);
     [[nodiscard]] MapVisualSettings GetVisualSettings() const;
     [[nodiscard]] MapStatsSnapshot GetStats() const;
 
-    // Heightmap Import & Terrain Operations
+    // Heightmap Import, Gaussian Smooth, Stamp & Custom Layer Textures
     bool ImportHeightmapGrid(const float* normalized01, int32_t width, int32_t height,
-                             float worldSizeMeters, float minHeight, float maxHeight);
+                             float worldSizeMeters, float minHeight, float maxHeight,
+                             bool applyGaussianSmooth = false);
+    bool SmoothTerrainGaussian(int32_t passes = 1);
+    bool ApplyStampAt(float worldX, float worldZ, bool atCameraTarget = false);
+    bool SetLayerCustomTextureRgba(int32_t layerIdx, int32_t width, int32_t height,
+                                   const uint8_t* rgba, size_t byteLen);
+    void ResetLayerCustomTexture(int32_t layerIdx);
+    [[nodiscard]] bool HasCustomLayerTexture(int32_t layerIdx) const;
     void ResetSampleMap(float worldSizeMeters = 2450.0f);
     [[nodiscard]] float GetTerrainHeightAt(float worldX, float worldZ);
     [[nodiscard]] float GetWorldSizeMeters();
@@ -342,6 +351,18 @@ private:
     GLuint m_splatTex = 0;
     int32_t m_splatTexSize = 512;
     GLuint m_layerTextures[4] = {0, 0, 0, 0};
+    struct CustomLayerTexture {
+        int32_t width = 0;
+        int32_t height = 0;
+        std::vector<uint8_t> rgba;
+        bool enabled = false;
+        bool needsUpload = false;
+    };
+    CustomLayerTexture m_customLayers[4];
+    int32_t m_stampShape = 0; // 0=Hill, 1=Ridge, 2=Crater, 3=Plateau
+    float m_stampRadiusMeters = 85.0f;
+    float m_stampHeightMeters = 45.0f;
+    float m_stampRotationDeg = 0.0f;
     GLuint m_dynamicSkinVbo = 0;
     GLuint m_wireBoxVbo = 0;
     GLuint m_skyVbo = 0;
@@ -372,6 +393,8 @@ private:
     bool ComputeSelectedGizmoPivotLocked(float outPivot[3], bool unlockedOnly = true) const;
     void DrawTransformGizmoLocked(const float eye[3], const std::array<float, 16>& viewProj,
                                   uint32_t& drawCalls);
+    void DrawBrushPreviewRingLocked(const std::array<float, 16>& viewProj, uint32_t& drawCalls);
+    void UploadCustomLayerTexturesLocked();
     float NextRand01Locked() noexcept;
 };
 

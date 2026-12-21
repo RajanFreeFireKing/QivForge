@@ -251,9 +251,36 @@ object NativeBridge {
 
     fun mapSetToolMode(mode: Int) { if (isLoaded) nativeMapSetToolMode(mode) }
 
-    fun mapSetBrush(sculptTool: Int, radiusMeters: Float, strength: Float, falloff: Int, paintLayer: Int) {
-        if (isLoaded) nativeMapSetBrush(sculptTool, radiusMeters, strength, falloff, paintLayer)
+    fun mapSetBrush(
+        sculptTool: Int,
+        radiusMeters: Float,
+        strength: Float,
+        falloff: Int,
+        paintLayer: Int,
+        brushShape: Int = 0
+    ) {
+        if (isLoaded) nativeMapSetBrush(sculptTool, radiusMeters, strength, falloff, paintLayer, brushShape)
     }
+
+    fun mapSetStampSettings(stampShape: Int, radiusMeters: Float, heightMeters: Float, rotationDeg: Float) {
+        if (isLoaded) nativeMapSetStampSettings(stampShape, radiusMeters, heightMeters, rotationDeg)
+    }
+
+    fun mapSmoothTerrainGaussian(passes: Int = 1): Boolean =
+        if (isLoaded) nativeMapSmoothTerrainGaussian(passes) else false
+
+    fun mapApplyStampAt(worldX: Float = 0f, worldZ: Float = 0f, atCameraTarget: Boolean = true): Boolean =
+        if (isLoaded) nativeMapApplyStampAt(worldX, worldZ, atCameraTarget) else false
+
+    fun mapSetLayerCustomTextureRgba(layerIdx: Int, width: Int, height: Int, rgba: ByteArray): Boolean =
+        if (isLoaded) nativeMapSetLayerCustomTextureRgba(layerIdx, width, height, rgba) else true
+
+    fun mapResetLayerCustomTexture(layerIdx: Int) {
+        if (isLoaded) nativeMapResetLayerCustomTexture(layerIdx)
+    }
+
+    fun mapHasCustomLayerTexture(layerIdx: Int): Boolean =
+        if (isLoaded) nativeMapHasCustomLayerTexture(layerIdx) else false
 
     fun mapSetPerfSettings(
         lowPoly: Boolean,
@@ -289,10 +316,13 @@ object NativeBridge {
         height: Int,
         worldSizeMeters: Float,
         minHeight: Float,
-        maxHeight: Float
+        maxHeight: Float,
+        applyGaussianSmooth: Boolean = false
     ): Boolean {
         if (!isLoaded) return true
-        return nativeMapImportHeightmap(normalizedHeights, width, height, worldSizeMeters, minHeight, maxHeight)
+        return nativeMapImportHeightmap(
+            normalizedHeights, width, height, worldSizeMeters, minHeight, maxHeight, applyGaussianSmooth
+        )
     }
 
     fun mapResetSample(worldSizeMeters: Float = 2450.0f) {
@@ -561,7 +591,7 @@ object NativeBridge {
     private external fun nativeMapOnGlDrawFrame(deltaTime: Float)
     private external fun nativeMapGetStats(outFloats: FloatArray, outInts: IntArray)
     private external fun nativeMapSetToolMode(mode: Int)
-    private external fun nativeMapSetBrush(sculptTool: Int, radiusMeters: Float, strength: Float, falloff: Int, paintLayer: Int)
+    private external fun nativeMapSetBrush(sculptTool: Int, radiusMeters: Float, strength: Float, falloff: Int, paintLayer: Int, brushShape: Int)
     private external fun nativeMapSetPerfSettings(lowPoly: Boolean, lowRam: Boolean, cameraLock: Boolean, targetFps: Int, drawDistMeters: Float)
     private external fun nativeMapSetVisualSettings(
         wireframe: Boolean, collisionHeatmap: Boolean, gridSnap: Boolean,
@@ -569,7 +599,7 @@ object NativeBridge {
     )
     private external fun nativeMapImportHeightmap(
         normalizedHeights: FloatArray, width: Int, height: Int,
-        worldSizeMeters: Float, minHeight: Float, maxHeight: Float
+        worldSizeMeters: Float, minHeight: Float, maxHeight: Float, applyGaussianSmooth: Boolean
     ): Boolean
     private external fun nativeMapResetSample(worldSizeMeters: Float)
     private external fun nativeMapOrbitCamera(dYawDeg: Float, dPitchDeg: Float)
@@ -655,4 +685,10 @@ object NativeBridge {
         relPos3: FloatArray, rots3: FloatArray, scales3: FloatArray
     )
     private external fun nativeMapDeletePrefab(prefabId: String): Boolean
+    private external fun nativeMapSetStampSettings(stampShape: Int, radiusMeters: Float, heightMeters: Float, rotationDeg: Float)
+    private external fun nativeMapSmoothTerrainGaussian(passes: Int): Boolean
+    private external fun nativeMapApplyStampAt(worldX: Float, worldZ: Float, atCameraTarget: Boolean): Boolean
+    private external fun nativeMapSetLayerCustomTextureRgba(layerIdx: Int, width: Int, height: Int, rgba: ByteArray): Boolean
+    private external fun nativeMapResetLayerCustomTexture(layerIdx: Int)
+    private external fun nativeMapHasCustomLayerTexture(layerIdx: Int): Boolean
 }

@@ -30,8 +30,21 @@ enum class MapToolMode(val nativeId: Int, val label: String) {
     MOVE(5, "Move"),
     ROTATE(6, "Rotate"),
     SCALE(7, "Scale"),
+    STAMP(8, "Stamp"),
     RULER(12, "Ruler"),
     WALK(13, "Play")
+}
+
+enum class BrushShapeMode(val nativeId: Int, val label: String) {
+    SOFT_CIRCLE(0, "Soft Circle"),
+    NOISE_BRUSH(1, "Hard / Noise")
+}
+
+enum class StampPreset(val nativeId: Int, val label: String) {
+    HILL(0, "Hill"),
+    RIDGE(1, "Ridge"),
+    CRATER(2, "Crater"),
+    PLATEAU(3, "Plateau")
 }
 
 enum class MapSculptBrush(val nativeId: Int, val label: String) {

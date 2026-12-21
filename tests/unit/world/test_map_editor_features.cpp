@@ -180,6 +180,81 @@ void TestExportGlbObjAndReimportWithAnimations() {
     std::cout << "[PASS] TestExportGlbObjAndReimportWithAnimations" << std::endl;
 }
 
+void TestPhase3StampsGaussianAndNoiseBrush() {
+    std::cout << "[RUN] TestPhase3StampsGaussianAndNoiseBrush..." << std::endl;
+
+    TerrainWorld world;
+    MapTerrainConfig cfg;
+    cfg.worldSizeMeters = 1024.0f;
+    cfg.chunksPerAxis = 8;
+    cfg.chunkResolution = 33;
+    cfg.splatResolution = 32;
+    cfg.minHeight = -20.0f;
+    cfg.maxHeight = 250.0f;
+    world.ConfigureMap(cfg);
+
+    // Initialize flat base height = 20m
+    std::vector<float> flat(64 * 64, (20.0f - cfg.minHeight) / (cfg.maxHeight - cfg.minHeight));
+    assert(world.ImportHeightmapGrid(flat.data(), 64, 64, cfg.minHeight, cfg.maxHeight, true));
+    float baseH = world.GetHeightAt(512.0f, 512.0f);
+    assert(std::abs(baseH - 20.0f) < 0.5f);
+
+    // 1. Stamp HILL
+    world.BeginStroke();
+    world.ApplyTerrainStamp(256.0f, 256.0f, StampShape::HILL, 70.0f, 45.0f, 0.0f);
+    assert(world.EndStroke() != nullptr);
+    assert(world.GetHeightAt(256.0f, 256.0f) > baseH + 25.0f);
+
+    // 2. Stamp PLATEAU
+    world.BeginStroke();
+    world.ApplyTerrainStamp(512.0f, 512.0f, StampShape::PLATEAU, 60.0f, 35.0f, 0.0f);
+    assert(world.EndStroke() != nullptr);
+    float platCenter = world.GetHeightAt(512.0f, 512.0f);
+    float platInner = world.GetHeightAt(522.0f, 512.0f);
+    assert(platCenter > baseH + 28.0f);
+    assert(std::abs(platCenter - platInner) < 1.5f); // Flat plateau top!
+
+    // 3. Stamp CRATER (valley center dips below baseH, rim rises)
+    world.BeginStroke();
+    world.ApplyTerrainStamp(760.0f, 256.0f, StampShape::CRATER, 65.0f, 32.0f, 0.0f);
+    assert(world.EndStroke() != nullptr);
+    assert(world.GetHeightAt(760.0f, 256.0f) < baseH - 12.0f);
+    assert(world.GetHeightAt(760.0f + 44.0f, 256.0f) > baseH + 4.0f);
+
+    // 4. Stamp RIDGE with 90 deg rotation (ridge extends North-South along Z instead of X)
+    world.BeginStroke();
+    world.ApplyTerrainStamp(760.0f, 760.0f, StampShape::RIDGE, 80.0f, 40.0f, 90.0f);
+    assert(world.EndStroke() != nullptr);
+    float alongSpineZ = world.GetHeightAt(760.0f, 790.0f);
+    float offSpineX = world.GetHeightAt(790.0f, 760.0f);
+    assert(alongSpineZ > offSpineX + 6.0f);
+
+    // 5. Undo Stamp Ridge -> restores flat 20m at (760, 760)
+    assert(world.Undo());
+    assert(std::abs(world.GetHeightAt(760.0f, 760.0f) - baseH) < 0.5f);
+
+    // 6. Noise Brush sculpt & Gaussian Smooth pass
+    BrushSettings noiseBrush;
+    noiseBrush.tool = SculptTool::RAISE;
+    noiseBrush.shape = BrushShape::NOISE_BRUSH;
+    noiseBrush.radiusMeters = 45.0f;
+    noiseBrush.strength = 0.8f;
+    world.BeginStroke();
+    world.ApplyBrush(300.0f, 700.0f, noiseBrush, 0.032f);
+    assert(world.EndStroke() != nullptr);
+    assert(world.GetHeightAt(300.0f, 700.0f) > baseH + 2.0f);
+
+    // Spike & Gaussian Smooth
+    float beforePeak = world.GetHeightAt(256.0f, 256.0f);
+    world.BeginStroke();
+    world.SmoothEntireTerrainGaussian(2);
+    assert(world.EndStroke() != nullptr);
+    float smoothedPeak = world.GetHeightAt(256.0f, 256.0f);
+    assert(smoothedPeak < beforePeak);
+
+    std::cout << "[PASS] TestPhase3StampsGaussianAndNoiseBrush" << std::endl;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "  MAP EDITOR ENGINE UNIT TESTS          " << std::endl;
@@ -188,6 +263,7 @@ int main() {
     Test2450mHeightmapAndSculptBrushes();
     TestSplatPaintingAndRaycast();
     TestExportGlbObjAndReimportWithAnimations();
+    TestPhase3StampsGaussianAndNoiseBrush();
 
     std::cout << "ALL MAP EDITOR ENGINE TESTS PASSED!" << std::endl;
     return 0;

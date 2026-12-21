@@ -29,9 +29,22 @@ enum class FalloffType : uint8_t {
     SHARP = 2
 };
 
+enum class BrushShape : uint8_t {
+    SOFT_CIRCLE = 0,
+    NOISE_BRUSH = 1
+};
+
+enum class StampShape : uint8_t {
+    HILL = 0,
+    RIDGE = 1,
+    CRATER = 2,
+    PLATEAU = 3
+};
+
 struct BrushSettings {
     SculptTool tool = SculptTool::RAISE;
     FalloffType falloff = FalloffType::SMOOTH;
+    BrushShape shape = BrushShape::SOFT_CIRCLE;
     float radiusMeters = 10.0f;
     float strength = 0.5f;
     float targetHeight = 0.0f;
@@ -130,6 +143,9 @@ public:
     // Sculpting & Painting API
     void BeginStroke();
     void ApplyBrush(float worldX, float worldZ, const BrushSettings& brush, float deltaTime = 0.016f);
+    void ApplyTerrainStamp(float worldX, float worldZ, StampShape shape,
+                           float radiusMeters, float heightMeters, float rotationDeg);
+    void SmoothEntireTerrainGaussian(int32_t passes = 1);
     std::unique_ptr<TerrainUndoStroke> EndStroke();
 
     // Undo / Redo stack for terrain

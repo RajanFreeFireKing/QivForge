@@ -128,6 +128,16 @@ fun MapEditorScreen(
     var randomRotScaleOnPlace by remember { mutableStateOf(false) }
     var autoAlignSlope by remember { mutableStateOf(false) }
 
+    // Phase 3 Stamp, Brush Shape & Custom Layer Texture State
+    var brushShapeMode by remember { mutableStateOf(BrushShapeMode.SOFT_CIRCLE) }
+    var stampPreset by remember { mutableStateOf(StampPreset.HILL) }
+    var stampSizeMeters by remember { mutableFloatStateOf(95.0f) }
+    var stampHeightMeters by remember { mutableFloatStateOf(48.0f) }
+    var stampRotationDeg by remember { mutableFloatStateOf(0.0f) }
+    var pendingImportSmooth by remember { mutableStateOf(true) }
+    var pendingCustomTexLayer by remember { mutableIntStateOf(0) }
+    var customLayerFlags by remember { mutableStateOf(List(4) { false }) }
+
     // Modals
     var showHeightmapModal by remember { mutableStateOf(false) }
     var showJsonModal by remember { mutableStateOf(false) }
@@ -162,7 +172,13 @@ fun MapEditorScreen(
     fun pushNativeSettings() {
         NativeBridge.mapSetToolMode(if (isPreviewPlaying) MapToolMode.CAMERA.nativeId else toolMode.nativeId)
         val nativeSculpt = if (toolMode == MapToolMode.PAINT) 7 else sculptBrush.nativeId
-        NativeBridge.mapSetBrush(nativeSculpt, brushSizeMeters, brushStrength, brushFalloff, selectedSplatLayer)
+        NativeBridge.mapSetBrush(
+            nativeSculpt, brushSizeMeters, brushStrength, brushFalloff,
+            selectedSplatLayer, brushShapeMode.nativeId
+        )
+        NativeBridge.mapSetStampSettings(
+            stampPreset.nativeId, stampSizeMeters, stampHeightMeters, stampRotationDeg
+        )
         NativeBridge.mapSetPlacementOptions(randomRotScaleOnPlace, autoAlignSlope, multiSelectMode)
         NativeBridge.mapSetPerfSettings(
             lowPoly = lowPolyPreview,
@@ -272,8 +288,9 @@ fun MapEditorScreen(
     }
 
     LaunchedEffect(
-        toolMode, sculptBrush, brushSizeMeters, brushStrength, brushFalloff,
-        selectedSplatLayer, lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
+        toolMode, sculptBrush, brushSizeMeters, brushStrength, brushFalloff, brushShapeMode,
+        selectedSplatLayer, stampPreset, stampSizeMeters, stampHeightMeters, stampRotationDeg,
+        lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
         visualSettings, isPreviewPlaying, randomRotScaleOnPlace, autoAlignSlope, multiSelectMode
     ) {
         pushNativeSettings()
@@ -347,7 +364,8 @@ fun MapEditorScreen(
                         decoded.height,
                         pendingImportWorldSize,
                         pendingImportMinH,
-                        pendingImportMaxH
+                        pendingImportMaxH,
+                        pendingImportSmooth
                     )
                 }
                 if (ok) {
@@ -367,6 +385,50 @@ fun MapEditorScreen(
                 }
             }.onFailure { err ->
                 Toast.makeText(context, "Heightmap error: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+            isBusy = false
+        }
+    }
+
+    val pickLayerTextureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            busyMessage = "Loading custom seamless texture..."
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Cannot read image file")
+                }
+                if (bytes.size > 24 * 1024 * 1024) {
+                    throw IllegalStateException("Texture > 24 MB blocked for low-RAM safety")
+                }
+                val maxTexDim = if (lowRamSafeMode) 256 else 512
+                val decoded = withContext(Dispatchers.Default) {
+                    HeightmapDecoder.decodeEmbeddedTextureToRgba(bytes, maxTexDim)
+                } ?: throw IllegalStateException("Unsupported PNG/JPG image")
+
+                val layerIdx = pendingCustomTexLayer.coerceIn(0, 3)
+                val ok = NativeBridge.mapSetLayerCustomTextureRgba(
+                    layerIdx, decoded.width, decoded.height, decoded.rgba
+                )
+                if (ok) {
+                    customLayerFlags = customLayerFlags.mapIndexed { i, v -> if (i == layerIdx) true else v }
+                    selectedSplatLayer = layerIdx
+                    val slotNames = listOf("Grass", "Sand", "Rock", "Road")
+                    Toast.makeText(
+                        context,
+                        "Custom texture applied to ${slotNames[layerIdx]} (${decoded.width}×${decoded.height})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (oom: OutOfMemoryError) {
+                System.gc()
+                Toast.makeText(context, "Image too large for device RAM", Toast.LENGTH_LONG).show()
+            } catch (t: Throwable) {
+                Toast.makeText(context, "Texture error: ${t.message}", Toast.LENGTH_LONG).show()
             }
             isBusy = false
         }
@@ -634,6 +696,7 @@ fun MapEditorScreen(
                 lowRamSafeMode = lowRamSafeMode,
                 doubleTapFocusEnabled = isPreviewPlaying || (
                     toolMode != MapToolMode.PLACE &&
+                        toolMode != MapToolMode.STAMP &&
                         toolMode != MapToolMode.RULER &&
                         !marqueeBoxMode
                     ),
@@ -1005,10 +1068,16 @@ fun MapEditorScreen(
                     BottomGlassToolBar(
                         toolMode = toolMode,
                         sculptBrush = sculptBrush,
+                        brushShapeMode = brushShapeMode,
                         brushFalloff = brushFalloff,
                         brushSizeMeters = brushSizeMeters,
                         brushStrength = brushStrength,
                         selectedSplatLayer = selectedSplatLayer,
+                        customLayerFlags = customLayerFlags,
+                        stampPreset = stampPreset,
+                        stampSizeMeters = stampSizeMeters,
+                        stampHeightMeters = stampHeightMeters,
+                        stampRotationDeg = stampRotationDeg,
                         activePlacementAsset = activePlacementAsset,
                         customAssets = customAssets,
                         prefabsList = prefabsList,
@@ -1020,10 +1089,36 @@ fun MapEditorScreen(
                             marqueeBoxMode = false
                         },
                         onSelectSculptBrush = { sculptBrush = it },
+                        onSelectBrushShape = { brushShapeMode = it },
                         onBrushFalloffChange = { brushFalloff = it },
                         onBrushSizeChange = { brushSizeMeters = it },
                         onBrushStrengthChange = { brushStrength = it },
+                        onGaussianSmoothMap = {
+                            if (NativeBridge.mapSmoothTerrainGaussian(1)) {
+                                isDirty = true
+                                syncStateFromNative()
+                                Toast.makeText(context, "Applied Gaussian smooth pass", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onSelectStampPreset = { stampPreset = it },
+                        onStampSizeChange = { stampSizeMeters = it },
+                        onStampHeightChange = { stampHeightMeters = it },
+                        onStampRotationChange = { stampRotationDeg = it },
+                        onStampAtCenter = {
+                            if (NativeBridge.mapApplyStampAt(0f, 0f, atCameraTarget = true)) {
+                                isDirty = true
+                                syncStateFromNative()
+                            }
+                        },
                         onSelectSplatLayer = { selectedSplatLayer = it },
+                        onImportLayerTexture = { layerIdx ->
+                            pendingCustomTexLayer = layerIdx
+                            pickLayerTextureLauncher.launch(arrayOf("image/*"))
+                        },
+                        onResetLayerTexture = { layerIdx ->
+                            NativeBridge.mapResetLayerCustomTexture(layerIdx)
+                            customLayerFlags = customLayerFlags.mapIndexed { i, v -> if (i == layerIdx) false else v }
+                        },
                         onToggleRandomRotScale = { randomRotScaleOnPlace = !randomRotScaleOnPlace },
                         onToggleAutoAlignSlope = { autoAlignSlope = !autoAlignSlope },
                         onSaveGroupPrefab = { showSavePrefabDialog = true },
@@ -1086,10 +1181,11 @@ fun MapEditorScreen(
             currentWorldSize = worldSizeMeters,
             currentMinHeight = minHeightMeters,
             currentMaxHeight = maxHeightMeters,
-            onPickPng = { ws, minH, maxH ->
+            onPickPng = { ws, minH, maxH, smooth ->
                 pendingImportWorldSize = ws
                 pendingImportMinH = minH
                 pendingImportMaxH = maxH
+                pendingImportSmooth = smooth
                 showHeightmapModal = false
                 pickHeightmapLauncher.launch(arrayOf("image/png", "image/*"))
             },
@@ -1100,6 +1196,22 @@ fun MapEditorScreen(
                 isDirty = true
                 syncStateFromNative()
                 Toast.makeText(context, "Generated sample ${ws.toInt()}m × ${ws.toInt()}m map", Toast.LENGTH_SHORT).show()
+            },
+            onSmoothCurrent = {
+                showHeightmapModal = false
+                scope.launch {
+                    isBusy = true
+                    busyMessage = "Applying Gaussian terrain smoothing..."
+                    val ok = withContext(Dispatchers.Default) {
+                        NativeBridge.mapSmoothTerrainGaussian(1)
+                    }
+                    if (ok) {
+                        isDirty = true
+                        syncStateFromNative()
+                        Toast.makeText(context, "Gaussian smooth pass applied!", Toast.LENGTH_SHORT).show()
+                    }
+                    isBusy = false
+                }
             },
             onDismiss = { showHeightmapModal = false }
         )
@@ -1331,10 +1443,16 @@ private fun ViewportQuickPill(
 private fun BottomGlassToolBar(
     toolMode: MapToolMode,
     sculptBrush: MapSculptBrush,
+    brushShapeMode: BrushShapeMode,
     brushFalloff: Int,
     brushSizeMeters: Float,
     brushStrength: Float,
     selectedSplatLayer: Int,
+    customLayerFlags: List<Boolean>,
+    stampPreset: StampPreset,
+    stampSizeMeters: Float,
+    stampHeightMeters: Float,
+    stampRotationDeg: Float,
     activePlacementAsset: String,
     customAssets: List<CustomModelEntry>,
     prefabsList: List<MapPrefabUiItem>,
@@ -1343,10 +1461,19 @@ private fun BottomGlassToolBar(
     autoAlignSlope: Boolean,
     onSelectToolMode: (MapToolMode) -> Unit,
     onSelectSculptBrush: (MapSculptBrush) -> Unit,
+    onSelectBrushShape: (BrushShapeMode) -> Unit,
     onBrushFalloffChange: (Int) -> Unit,
     onBrushSizeChange: (Float) -> Unit,
     onBrushStrengthChange: (Float) -> Unit,
+    onGaussianSmoothMap: () -> Unit,
+    onSelectStampPreset: (StampPreset) -> Unit,
+    onStampSizeChange: (Float) -> Unit,
+    onStampHeightChange: (Float) -> Unit,
+    onStampRotationChange: (Float) -> Unit,
+    onStampAtCenter: () -> Unit,
     onSelectSplatLayer: (Int) -> Unit,
+    onImportLayerTexture: (Int) -> Unit,
+    onResetLayerTexture: (Int) -> Unit,
     onToggleRandomRotScale: () -> Unit,
     onToggleAutoAlignSlope: () -> Unit,
     onSaveGroupPrefab: () -> Unit,
@@ -1382,6 +1509,7 @@ private fun BottomGlassToolBar(
                 listOf(
                     MapToolMode.CAMERA to "Orbit",
                     MapToolMode.SCULPT to "Sculpt",
+                    MapToolMode.STAMP to "Stamp",
                     MapToolMode.PAINT to "Paint",
                     MapToolMode.PLACE to "Assets & Place"
                 ).forEach { (mode, title) ->
@@ -1466,6 +1594,14 @@ private fun BottomGlassToolBar(
                                 modifier = Modifier.height(26.dp)
                             )
                         }
+                        BrushShapeMode.entries.forEach { sh ->
+                            FilterChip(
+                                selected = brushShapeMode == sh,
+                                onClick = { onSelectBrushShape(sh) },
+                                label = { Text(sh.label, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
                         listOf(0 to "Smooth", 1 to "Linear", 2 to "Sharp").forEach { (id, lbl) ->
                             FilterChip(
                                 selected = brushFalloff == id,
@@ -1474,6 +1610,13 @@ private fun BottomGlassToolBar(
                                 modifier = Modifier.height(26.dp)
                             )
                         }
+                        OutlinedButton(
+                            onClick = onGaussianSmoothMap,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Text("Smooth Map", fontSize = 10.sp, color = GodotHudColors.CyanGlow)
+                        }
                     }
                     BrushSlidersRow(
                         sizeMeters = brushSizeMeters,
@@ -1481,6 +1624,51 @@ private fun BottomGlassToolBar(
                         onSizeChange = onBrushSizeChange,
                         onStrengthChange = onBrushStrengthChange
                     )
+                }
+
+                MapToolMode.STAMP -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StampPreset.entries.forEach { st ->
+                            FilterChip(
+                                selected = stampPreset == st,
+                                onClick = { onSelectStampPreset(st) },
+                                label = { Text(st.label, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                        Button(
+                            onClick = onStampAtCenter,
+                            colors = ButtonDefaults.buttonColors(containerColor = GodotHudColors.WarningAmber),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Text("Stamp Here", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sz ${stampSizeMeters.toInt()}m", color = GodotHudColors.TextPrimary, fontSize = 9.sp, modifier = Modifier.width(44.dp))
+                            Slider(value = stampSizeMeters, onValueChange = onStampSizeChange, valueRange = 12f..320f, modifier = Modifier.weight(1f).height(22.dp))
+                        }
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Ht ${stampHeightMeters.toInt()}m", color = GodotHudColors.TextPrimary, fontSize = 9.sp, modifier = Modifier.width(42.dp))
+                            Slider(value = stampHeightMeters, onValueChange = onStampHeightChange, valueRange = 4f..180f, modifier = Modifier.weight(1f).height(22.dp))
+                        }
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${stampRotationDeg.toInt()}°", color = GodotHudColors.WarningAmber, fontSize = 9.sp, modifier = Modifier.width(30.dp))
+                            Slider(value = stampRotationDeg, onValueChange = onStampRotationChange, valueRange = 0f..360f, modifier = Modifier.weight(1f).height(22.dp))
+                        }
+                    }
                 }
 
                 MapToolMode.PAINT -> {
@@ -1494,11 +1682,12 @@ private fun BottomGlassToolBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         layers.forEach { (idx, label, col) ->
                             val sel = selectedSplatLayer == idx
+                            val hasCustom = customLayerFlags.getOrElse(idx) { false }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1507,10 +1696,34 @@ private fun BottomGlassToolBar(
                                     .background(if (sel) GodotHudColors.CyanGlow.copy(alpha = 0.22f) else GodotHudColors.CharcoalSurface)
                                     .border(1.dp, if (sel) GodotHudColors.CyanGlow else GodotHudColors.BorderSubtle, RoundedCornerShape(14.dp))
                                     .clickable { onSelectSplatLayer(idx) }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Box(Modifier.size(12.dp).clip(CircleShape).background(col))
-                                Text(label, color = GodotHudColors.TextPrimary, fontSize = 10.sp)
+                                Box(Modifier.size(11.dp).clip(CircleShape).background(col))
+                                Text(if (hasCustom) "$label★" else label, color = GodotHudColors.TextPrimary, fontSize = 10.sp)
+                            }
+                        }
+                        BrushShapeMode.entries.forEach { sh ->
+                            FilterChip(
+                                selected = brushShapeMode == sh,
+                                onClick = { onSelectBrushShape(sh) },
+                                label = { Text(sh.label, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onImportLayerTexture(selectedSplatLayer) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Text("+Tex PNG/JPG", fontSize = 10.sp, color = GodotHudColors.CyanGlow)
+                        }
+                        if (customLayerFlags.getOrElse(selectedSplatLayer) { false }) {
+                            OutlinedButton(
+                                onClick = { onResetLayerTexture(selectedSplatLayer) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("Reset Tex", fontSize = 10.sp, color = GodotHudColors.WarningAmber)
                             }
                         }
                     }

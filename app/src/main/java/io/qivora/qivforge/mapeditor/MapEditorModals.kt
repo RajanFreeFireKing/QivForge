@@ -20,13 +20,15 @@ fun HeightmapImportDialog(
     currentWorldSize: Float,
     currentMinHeight: Float,
     currentMaxHeight: Float,
-    onPickPng: (worldSize: Float, minH: Float, maxH: Float) -> Unit,
+    onPickPng: (worldSize: Float, minH: Float, maxH: Float, applyGaussianSmooth: Boolean) -> Unit,
     onLoadSample: (worldSize: Float) -> Unit,
+    onSmoothCurrent: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var worldSizeStr by remember { mutableStateOf(currentWorldSize.toInt().toString()) }
     var minHStr by remember { mutableStateOf(currentMinHeight.toInt().toString()) }
     var maxHStr by remember { mutableStateOf(currentMaxHeight.toInt().toString()) }
+    var applyGaussianSmooth by remember { mutableStateOf(true) }
 
     val parsedSize = worldSizeStr.toFloatOrNull()?.coerceIn(64f, 8000f) ?: 2450f
     val parsedMin = minHStr.toFloatOrNull()?.coerceIn(-500f, 500f) ?: -20f
@@ -105,8 +107,24 @@ fun HeightmapImportDialog(
                     )
                 }
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(
+                        checked = applyGaussianSmooth,
+                        onCheckedChange = { applyGaussianSmooth = it }
+                    )
+                    Text(
+                        text = "Instant Gaussian Smooth (Removes spikes)",
+                        color = theme.onSurface,
+                        fontSize = 12.sp
+                    )
+                }
+
                 Button(
-                    onClick = { onPickPng(parsedSize, parsedMin, parsedMax) },
+                    onClick = { onPickPng(parsedSize, parsedMin, parsedMax, applyGaussianSmooth) },
                     colors = ButtonDefaults.buttonColors(containerColor = theme.primary),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -122,6 +140,13 @@ fun HeightmapImportDialog(
                     Icon(Icons.Default.Terrain, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Generate Sample ${parsedSize.toInt()}m Map", color = theme.onSurface)
+                }
+
+                OutlinedButton(
+                    onClick = onSmoothCurrent,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Gaussian Smooth Current Terrain", color = theme.primary, fontSize = 12.sp)
                 }
             }
         },

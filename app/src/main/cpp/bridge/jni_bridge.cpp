@@ -527,9 +527,16 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetToolMode(
 JNIEXPORT void JNICALL
 Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetBrush(
     JNIEnv*, jobject, jint sculptTool, jfloat radiusMeters, jfloat strength,
-    jint falloff, jint paintLayer) {
+    jint falloff, jint paintLayer, jint brushShape) {
     qivforge::mapeditor::MapEditorRuntime::Instance().SetBrushSettings(
-        sculptTool, radiusMeters, strength, falloff, paintLayer);
+        sculptTool, radiusMeters, strength, falloff, paintLayer, brushShape);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetStampSettings(
+    JNIEnv*, jobject, jint stampShape, jfloat radiusMeters, jfloat heightMeters, jfloat rotationDeg) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetStampSettings(
+        stampShape, radiusMeters, heightMeters, rotationDeg);
 }
 
 JNIEXPORT void JNICALL
@@ -565,7 +572,7 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetVisualSettings(
 JNIEXPORT jboolean JNICALL
 Java_io_qivora_qivforge_engine_NativeBridge_nativeMapImportHeightmap(
     JNIEnv* env, jobject, jfloatArray normalizedHeights, jint width, jint height,
-    jfloat worldSizeMeters, jfloat minHeight, jfloat maxHeight) {
+    jfloat worldSizeMeters, jfloat minHeight, jfloat maxHeight, jboolean applyGaussianSmooth) {
     if (!normalizedHeights || width < 2 || height < 2) return JNI_FALSE;
     jsize len = env->GetArrayLength(normalizedHeights);
     if (len < width * height) return JNI_FALSE;
@@ -573,7 +580,7 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapImportHeightmap(
     jfloat* ptr = env->GetFloatArrayElements(normalizedHeights, nullptr);
     if (!ptr) return JNI_FALSE;
     bool ok = qivforge::mapeditor::MapEditorRuntime::Instance().ImportHeightmapGrid(
-        ptr, width, height, worldSizeMeters, minHeight, maxHeight);
+        ptr, width, height, worldSizeMeters, minHeight, maxHeight, applyGaussianSmooth == JNI_TRUE);
     env->ReleaseFloatArrayElements(normalizedHeights, ptr, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -1188,6 +1195,48 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDeletePrefab(
     JNIEnv* env, jobject, jstring prefabId) {
     return qivforge::mapeditor::MapEditorRuntime::Instance().DeletePrefab(
         JStringToStd(env, prefabId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSmoothTerrainGaussian(
+    JNIEnv*, jobject, jint passes) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().SmoothTerrainGaussian(passes)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapApplyStampAt(
+    JNIEnv*, jobject, jfloat worldX, jfloat worldZ, jboolean atCameraTarget) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().ApplyStampAt(
+        worldX, worldZ, atCameraTarget == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetLayerCustomTextureRgba(
+    JNIEnv* env, jobject, jint layerIdx, jint width, jint height, jbyteArray rgbaBytes) {
+    if (!rgbaBytes || width <= 0 || height <= 0) return JNI_FALSE;
+    jsize len = env->GetArrayLength(rgbaBytes);
+    jbyte* ptr = env->GetByteArrayElements(rgbaBytes, nullptr);
+    bool ok = false;
+    if (ptr) {
+        ok = qivforge::mapeditor::MapEditorRuntime::Instance().SetLayerCustomTextureRgba(
+            layerIdx, width, height, reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+        env->ReleaseByteArrayElements(rgbaBytes, ptr, JNI_ABORT);
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapResetLayerCustomTexture(
+    JNIEnv*, jobject, jint layerIdx) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().ResetLayerCustomTexture(layerIdx);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapHasCustomLayerTexture(
+    JNIEnv*, jobject, jint layerIdx) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().HasCustomLayerTexture(layerIdx)
+        ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

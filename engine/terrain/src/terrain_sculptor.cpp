@@ -8,6 +8,35 @@
 
 namespace qivforge::terrain {
 
+namespace {
+
+inline float HashNoise2D(int32_t x, int32_t z) noexcept {
+    uint32_t h = static_cast<uint32_t>(x * 374761393 + z * 668265263);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= (h >> 16);
+    return static_cast<float>(h & 0xFFFFu) / 65535.0f;
+}
+
+float ValueNoise2D(float x, float z) noexcept {
+    int32_t x0 = static_cast<int32_t>(std::floor(x));
+    int32_t z0 = static_cast<int32_t>(std::floor(z));
+    float fx = x - static_cast<float>(x0);
+    float fz = z - static_cast<float>(z0);
+    fx = fx * fx * (3.0f - 2.0f * fx);
+    fz = fz * fz * (3.0f - 2.0f * fz);
+    float a = HashNoise2D(x0, z0);
+    float b = HashNoise2D(x0 + 1, z0);
+    float c = HashNoise2D(x0, z0 + 1);
+    float d = HashNoise2D(x0 + 1, z0 + 1);
+    return (a * (1.0f - fx) + b * fx) * (1.0f - fz) + (c * (1.0f - fx) + d * fx) * fz;
+}
+
+float SculptFbmNoise2D(float x, float z) noexcept {
+    return ValueNoise2D(x, z) * 0.62f + ValueNoise2D(x * 2.3f + 17.1f, z * 2.3f - 11.4f) * 0.38f;
+}
+
+} // namespace
+
 void TerrainUndoStroke::ApplyUndo(std::map<std::pair<int32_t, int32_t>, std::shared_ptr<TerrainChunk>>& chunks) {
     for (const auto& snap : chunkSnapshots) {
         auto key = std::make_pair(snap.chunkX, snap.chunkZ);
@@ -609,6 +638,11 @@ void TerrainWorld::ApplyBrush(float worldX, float worldZ, const BrushSettings& b
                         float dist = std::sqrt((px - worldX) * (px - worldX) + (pz - worldZ) * (pz - worldZ));
                         if (dist <= r) {
                             float f = CalculateFalloff(dist, r, brush.falloff);
+                            if (brush.shape == BrushShape::NOISE_BRUSH) {
+                                float n = SculptFbmNoise2D(px * 0.14f, pz * 0.14f);
+                                float hardMask = (dist <= r * 0.78f) ? 1.0f : f * 1.35f;
+                                f = std::clamp(hardMask * (0.25f + n * 1.15f), 0.0f, 1.0f);
+                            }
                             float blend = std::clamp(brush.strength * f * (deltaTime / 0.016f), 0.0f, 1.0f);
                             for (int32_t l = 0; l < maxPaintLayers; ++l) {
                                 float curW = static_cast<float>(chunk->GetSplatWeight(l, sx, sz));
@@ -714,6 +748,11 @@ void TerrainWorld::ApplyBrush(float worldX, float worldZ, const BrushSettings& b
                     float dist = std::sqrt((px - worldX) * (px - worldX) + (pz - worldZ) * (pz - worldZ));
                     if (dist <= r) {
                         float f = CalculateFalloff(dist, r, brush.falloff);
+                        if (brush.shape == BrushShape::NOISE_BRUSH) {
+                            float n = SculptFbmNoise2D(px * 0.12f, pz * 0.12f);
+                            float hardMask = (dist <= r * 0.80f) ? 1.0f : f * 1.35f;
+                            f = std::clamp(hardMask * (0.22f + n * 1.25f), 0.0f, 1.0f);
+                        }
                         float currentH = chunk->GetHeight(x, z);
                         float strengthScale = m_isMapConfigured ? 14.0f : 5.0f;
                         float delta = brush.strength * f * strengthScale * (deltaTime / 0.016f);
@@ -745,6 +784,172 @@ void TerrainWorld::ApplyBrush(float worldX, float worldZ, const BrushSettings& b
                 }
             }
             m_dirtyChunks.insert({cx, cz});
+        }
+    }
+}
+
+void TerrainWorld::ApplyTerrainStamp(float worldX, float worldZ, StampShape shape,
+                                     float radiusMeters, float heightMeters, float rotationDeg) {
+    if (!m_inStroke) {
+        BeginStroke();
+    }
+
+    float r = std::max(2.0f, radiusMeters);
+    float amp = std::clamp(heightMeters, 1.0f, 220.0f);
+    float rad = rotationDeg * (3.1415926535f / 180.0f);
+    float cosR = std::cos(rad);
+    float sinR = std::sin(rad);
+
+    const int32_t stepPerChunk = m_activeChunkResolution - 1;
+    if (stepPerChunk <= 0) return;
+    const float sampleSpacing = m_activeChunkSize / static_cast<float>(stepPerChunk);
+
+    int32_t minCx = static_cast<int32_t>(std::floor((worldX - r) / m_activeChunkSize));
+    int32_t maxCx = static_cast<int32_t>(std::floor((worldX + r) / m_activeChunkSize));
+    int32_t minCz = static_cast<int32_t>(std::floor((worldZ - r) / m_activeChunkSize));
+    int32_t maxCz = static_cast<int32_t>(std::floor((worldZ + r) / m_activeChunkSize));
+    if (m_isMapConfigured) {
+        minCx = std::max(0, minCx); minCz = std::max(0, minCz);
+        maxCx = std::min(m_mapConfig.chunksPerAxis - 1, maxCx);
+        maxCz = std::min(m_mapConfig.chunksPerAxis - 1, maxCz);
+    }
+
+    for (int32_t cz = minCz; cz <= maxCz; ++cz) {
+        for (int32_t cx = minCx; cx <= maxCx; ++cx) {
+            auto chunk = GetOrCreateChunk(cx, cz);
+            if (!chunk) continue;
+            auto key = std::make_pair(cx, cz);
+            if (m_strokeInitialHeights.find(key) == m_strokeInitialHeights.end()) {
+                m_strokeInitialHeights[key] = chunk->GetHeightmap();
+                m_strokeInitialSplats[key] = chunk->ExportSplatData();
+            }
+        }
+    }
+
+    int32_t minGx = static_cast<int32_t>(std::floor((worldX - r) / sampleSpacing));
+    int32_t maxGx = static_cast<int32_t>(std::ceil((worldX + r) / sampleSpacing));
+    int32_t minGz = static_cast<int32_t>(std::floor((worldZ - r) / sampleSpacing));
+    int32_t maxGz = static_cast<int32_t>(std::ceil((worldZ + r) / sampleSpacing));
+    if (m_isMapConfigured) {
+        int32_t maxGlobal = m_mapConfig.chunksPerAxis * stepPerChunk;
+        minGx = std::max(0, minGx); minGz = std::max(0, minGz);
+        maxGx = std::min(maxGlobal, maxGx); maxGz = std::min(maxGlobal, maxGz);
+    }
+
+    const float centerBaseH = GetHeightAt(worldX, worldZ);
+    const float plateauTargetH = centerBaseH + amp;
+
+    for (int32_t gz = minGz; gz <= maxGz; ++gz) {
+        float wz = static_cast<float>(gz) * sampleSpacing;
+        float dz = wz - worldZ;
+        for (int32_t gx = minGx; gx <= maxGx; ++gx) {
+            float wx = static_cast<float>(gx) * sampleSpacing;
+            float dx = wx - worldX;
+
+            // Rotate into stamp-local [-1, 1] UV coordinates
+            float u = (dx * cosR + dz * sinR) / r;
+            float v = (-dx * sinR + dz * cosR) / r;
+            float d = std::sqrt(u * u + v * v);
+            if (d >= 1.0f) continue;
+
+            float feather = 1.0f - (3.0f * d * d - 2.0f * d * d * d);
+            float curH = SampleGlobalHeightIndex(gx, gz);
+            float newH = curH;
+
+            switch (shape) {
+                case StampShape::HILL: {
+                    float fbm = 0.78f + 0.34f * SculptFbmNoise2D(u * 2.4f + 4.2f, v * 2.4f - 3.1f);
+                    float dome = std::pow(std::cos(d * 1.570796f), 1.45f);
+                    newH = curH + amp * dome * fbm;
+                    break;
+                }
+                case StampShape::RIDGE: {
+                    float along = std::cos(std::clamp(std::abs(u), 0.0f, 1.0f) * 1.570796f);
+                    float spine = std::exp(-v * v * 7.5f);
+                    float crag = 0.75f + 0.45f * (1.0f - std::abs(SculptFbmNoise2D(u * 3.0f, v * 3.0f) * 2.0f - 1.0f));
+                    newH = curH + amp * std::max(0.0f, along) * spine * feather * crag;
+                    break;
+                }
+                case StampShape::CRATER: {
+                    float edgeFade = std::clamp((1.0f - d) / 0.28f, 0.0f, 1.0f);
+                    float smoothEdge = edgeFade * edgeFade * (3.0f - 2.0f * edgeFade);
+                    float rim = std::exp(-std::pow((d - 0.66f) / 0.13f, 2.0f)) * 0.42f;
+                    float bowl = (d < 0.56f) ? -std::pow(1.0f - d / 0.56f, 1.4f) * 0.92f : 0.0f;
+                    newH = curH + amp * (rim + bowl) * smoothEdge;
+                    break;
+                }
+                case StampShape::PLATEAU: {
+                    float flatMask = 1.0f - std::clamp((d - 0.58f) / 0.38f, 0.0f, 1.0f);
+                    float smoothFlat = flatMask * flatMask * (3.0f - 2.0f * flatMask);
+                    newH = curH + (plateauTargetH - curH) * smoothFlat;
+                    break;
+                }
+            }
+            SetGlobalHeightIndex(gx, gz, newH);
+        }
+    }
+    m_splatDirty = true;
+}
+
+void TerrainWorld::SmoothEntireTerrainGaussian(int32_t passes) {
+    passes = std::clamp(passes, 1, 6);
+    const int32_t chunksPerAxis = m_isMapConfigured ? m_mapConfig.chunksPerAxis : 1;
+    const int32_t chunkRes = m_activeChunkResolution;
+    const int32_t stepPerChunk = chunkRes - 1;
+    const int32_t globalMax = chunksPerAxis * stepPerChunk;
+    if (globalMax <= 2) return;
+
+    if (!m_inStroke) {
+        BeginStroke();
+    }
+    for (int32_t cz = 0; cz < chunksPerAxis; ++cz) {
+        for (int32_t cx = 0; cx < chunksPerAxis; ++cx) {
+            if (auto c = GetChunk(cx, cz)) {
+                auto key = std::make_pair(cx, cz);
+                if (m_strokeInitialHeights.find(key) == m_strokeInitialHeights.end()) {
+                    m_strokeInitialHeights[key] = c->GetHeightmap();
+                    m_strokeInitialSplats[key] = c->ExportSplatData();
+                }
+            }
+        }
+    }
+
+    const int32_t dim = globalMax + 1;
+    std::vector<float> bufA(static_cast<size_t>(dim) * dim, 0.0f);
+    std::vector<float> bufB(static_cast<size_t>(dim) * dim, 0.0f);
+
+    for (int32_t gz = 0; gz < dim; ++gz) {
+        for (int32_t gx = 0; gx < dim; ++gx) {
+            bufA[static_cast<size_t>(gz) * dim + gx] = SampleGlobalHeightIndex(gx, gz);
+        }
+    }
+
+    static constexpr float kGauss[3][3] = {
+        {1.f / 16.f, 2.f / 16.f, 1.f / 16.f},
+        {2.f / 16.f, 4.f / 16.f, 2.f / 16.f},
+        {1.f / 16.f, 2.f / 16.f, 1.f / 16.f}
+    };
+
+    for (int32_t pass = 0; pass < passes; ++pass) {
+        for (int32_t gz = 0; gz < dim; ++gz) {
+            for (int32_t gx = 0; gx < dim; ++gx) {
+                float sum = 0.0f;
+                for (int32_t dz = -1; dz <= 1; ++dz) {
+                    int32_t sz = std::clamp(gz + dz, 0, dim - 1);
+                    for (int32_t dx = -1; dx <= 1; ++dx) {
+                        int32_t sx = std::clamp(gx + dx, 0, dim - 1);
+                        sum += bufA[static_cast<size_t>(sz) * dim + sx] * kGauss[dz + 1][dx + 1];
+                    }
+                }
+                bufB[static_cast<size_t>(gz) * dim + gx] = sum;
+            }
+        }
+        bufA.swap(bufB);
+    }
+
+    for (int32_t gz = 0; gz < dim; ++gz) {
+        for (int32_t gx = 0; gx < dim; ++gx) {
+            SetGlobalHeightIndex(gx, gz, bufA[static_cast<size_t>(gz) * dim + gx]);
         }
     }
 }
