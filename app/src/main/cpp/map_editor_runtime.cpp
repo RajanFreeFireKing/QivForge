@@ -3033,7 +3033,7 @@ void MapEditorRuntime::DrawWaterPlaneLocked(const std::array<float, 16>& viewPro
     if (m_waterIndexCount == 0 || !m_waterVbo || !m_waterIbo) return;
 
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
 
