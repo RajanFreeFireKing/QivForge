@@ -183,6 +183,28 @@ class MapEditorTest {
     }
 
     @Test
+    fun testPhase6WalkModeRulerAndEnvControls() {
+        assertEquals(12, MapToolMode.RULER.nativeId)
+        assertEquals(13, MapToolMode.WALK.nativeId)
+
+        // Verify 3D + horizontal ruler distance math across hills
+        val ruler = parseRulerState(
+            floatArrayOf(1f, 100f, 10f, 200f, 1f, 130f, 50f, 200f, 0.5f, 0.4f, 1f)
+        )
+        assertTrue(ruler.hasA && ruler.hasB && ruler.midVisible)
+        assertEquals(30f, ruler.distanceHorizMeters(), 0.01f)
+        assertEquals(50f, ruler.distance3dMeters(), 0.01f)
+
+        if (!NativeBridge.isNativeLoaded()) {
+            NativeBridge.mapSetWalkMode(true, thirdPerson = true)
+            NativeBridge.mapWalkMove(0.5f, 1.0f, 14f, 0.025f)
+            val pos = NativeBridge.mapGetWalkPlayerPos()
+            assertEquals(4, pos.size)
+            NativeBridge.mapSetWalkMode(false, false)
+        }
+    }
+
+    @Test
     fun testNativeBridgeMapEditorHostSafety() {
         if (!NativeBridge.isNativeLoaded()) {
             NativeBridge.mapInitDefault()

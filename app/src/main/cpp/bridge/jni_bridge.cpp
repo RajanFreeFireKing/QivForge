@@ -1378,4 +1378,27 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetModelPreviewTriangles(
     return out;
 }
 
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetWalkMode(
+    JNIEnv*, jobject, jboolean enabled, jboolean thirdPerson) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetWalkMode(
+        enabled == JNI_TRUE, thirdPerson == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapWalkMove(
+    JNIEnv*, jobject, jfloat strafeX, jfloat forwardY, jfloat speedMps, jfloat dt) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().WalkMoveInput(
+        strafeX, forwardY, speedMps, dt);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetWalkPlayerPos(
+    JNIEnv* env, jobject, jfloatArray outPos) {
+    if (!outPos || env->GetArrayLength(outPos) < 4) return;
+    float pos[4];
+    qivforge::mapeditor::MapEditorRuntime::Instance().GetWalkPlayerPos(pos);
+    env->SetFloatArrayRegion(outPos, 0, 4, pos);
+}
+
 } // extern "C"

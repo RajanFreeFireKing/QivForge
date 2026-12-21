@@ -1078,6 +1078,41 @@ void MapEditorRuntime::ComputeCameraVectorsLocked(float outEye[3],
     float yawRad = m_camYawDeg * kDegToRad;
     float pitchRad = m_camPitchDeg * kDegToRad;
     float cosP = std::cos(pitchRad);
+    float up[3] = {0.0f, 1.0f, 0.0f};
+    float aspect = static_cast<float>(m_viewportWidth) / static_cast<float>(std::max(1, m_viewportHeight));
+
+    if (m_walkModeActive) {
+        if (!m_walkThirdPerson) {
+            float lookPitch = std::clamp(m_camPitchDeg, -65.0f, 65.0f) * kDegToRad;
+            float cp = std::cos(lookPitch);
+            outEye[0] = m_walkPos[0];
+            outEye[1] = m_walkPos[1] + 1.85f;
+            outEye[2] = m_walkPos[2];
+            float target[3] = {
+                outEye[0] - cp * std::sin(yawRad) * 12.0f,
+                outEye[1] + std::sin(lookPitch) * 12.0f,
+                outEye[2] - cp * std::cos(yawRad) * 12.0f
+            };
+            outView = LookAtMat4(outEye, target, up);
+            outProj = PerspectiveMat4(62.0f, aspect, 0.15f, 6500.0f);
+            outViewProj = MulMat4(outProj, outView);
+            return;
+        } else {
+            float chaseTarget[3] = {m_walkPos[0], m_walkPos[1] + 1.9f, m_walkPos[2]};
+            float chaseDist = std::clamp(m_camDist, 4.0f, 26.0f);
+            float chasePitch = std::clamp(m_camPitchDeg, -5.0f, 65.0f) * kDegToRad;
+            float ccP = std::cos(chasePitch);
+            outEye[0] = chaseTarget[0] + chaseDist * ccP * std::sin(yawRad);
+            outEye[1] = chaseTarget[1] + chaseDist * std::sin(chasePitch);
+            outEye[2] = chaseTarget[2] + chaseDist * ccP * std::cos(yawRad);
+            float minEyeY = m_terrain.GetHeightAt(outEye[0], outEye[2]) + 0.65f;
+            if (outEye[1] < minEyeY) outEye[1] = minEyeY;
+            outView = LookAtMat4(outEye, chaseTarget, up);
+            outProj = PerspectiveMat4(58.0f, aspect, 0.2f, 6500.0f);
+            outViewProj = MulMat4(outProj, outView);
+            return;
+        }
+    }
 
     outEye[0] = m_camTarget[0] + m_camDist * cosP * std::sin(yawRad);
     outEye[1] = m_camTarget[1] + m_camDist * std::sin(pitchRad);
@@ -1086,9 +1121,7 @@ void MapEditorRuntime::ComputeCameraVectorsLocked(float outEye[3],
     float minCamY = m_terrain.GetHeightAt(outEye[0], outEye[2]) + 0.6f;
     if (outEye[1] < minCamY) outEye[1] = minCamY;
 
-    float up[3] = {0.0f, 1.0f, 0.0f};
     outView = LookAtMat4(outEye, m_camTarget, up);
-    float aspect = static_cast<float>(m_viewportWidth) / static_cast<float>(std::max(1, m_viewportHeight));
     float zNear = std::clamp(m_camDist * 0.008f, 0.15f, 4.0f);
     float zFar = std::max(7000.0f, m_camDist * 4.5f);
     outProj = PerspectiveMat4(55.0f, aspect, zNear, zFar);
@@ -1133,6 +1166,10 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
     if (!m_glReady) return;
 
     float dt = std::clamp(deltaTime, 0.001f, 0.1f);
+    if (m_walkModeActive) {
+        m_walkAnimTime = std::fmod(m_walkAnimTime + dt, 2.0f);
+        m_walkMoveActivity = std::max(0.0f, m_walkMoveActivity - dt * 5.0f);
+    }
 
     for (auto& prop : m_props) {
         if (prop.animPlaying) {
@@ -1208,8 +1245,7 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
 
     // Terrain Pass
     float chunkSize = m_terrain.GetChunkSizeMeters();
-    float terrainMaxDist = std::max(m_perf.drawDistanceMeters, m_camDist * 2.4f);
-    if (m_perf.lowRamSafeMode) terrainMaxDist = std::max(1850.0f, m_camDist * 1.9f);
+    float terrainMaxDist = std::max(m_perf.drawDistanceMeters + 250.0f, m_camDist * 1.6f);
     int32_t cpa = m_terrain.GetChunksPerAxis();
 
     if (!m_visual.wireframe) {
@@ -1349,8 +1385,28 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
         glEnableVertexAttribArray(2);
         glEnableVertexAttribArray(3);
 
+        PropInstance walkAvatar;
+        std::vector<const PropInstance*> renderQueue;
+        renderQueue.reserve(m_props.size() + 1);
         for (const auto& prop : m_props) {
-            if (!prop.visible) continue;
+            if (prop.visible) renderQueue.push_back(&prop);
+        }
+        if (m_walkModeActive && m_walkThirdPerson && m_models.find("character") != m_models.end()) {
+            walkAvatar.id = 0;
+            walkAvatar.assetId = "character";
+            walkAvatar.visible = true;
+            walkAvatar.pos[0] = m_walkPos[0];
+            walkAvatar.pos[1] = m_walkPos[1];
+            walkAvatar.pos[2] = m_walkPos[2];
+            walkAvatar.rot[1] = m_camYawDeg + 180.0f;
+            walkAvatar.scale[0] = walkAvatar.scale[1] = walkAvatar.scale[2] = 1.15f;
+            walkAvatar.activeAnimIndex = (m_walkMoveActivity > 0.05f) ? 1 : 0;
+            walkAvatar.animTime = m_walkAnimTime;
+            renderQueue.push_back(&walkAvatar);
+        }
+
+        for (const PropInstance* propPtr : renderQueue) {
+            const auto& prop = *propPtr;
             auto mIt = m_models.find(prop.assetId);
             if (mIt == m_models.end()) continue;
             const auto& reg = mIt->second;
@@ -1358,7 +1414,7 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
             float dx = prop.pos[0] - eye[0];
             float dy = prop.pos[1] - eye[1];
             float dz = prop.pos[2] - eye[2];
-            if (std::sqrt(dx * dx + dy * dy + dz * dz) > propDrawDist) continue;
+            if (prop.id != 0 && std::sqrt(dx * dx + dy * dy + dz * dz) > propDrawDist) continue;
 
             auto propMat = ComposeEulerTRS(prop.pos, prop.rot, prop.scale);
             glUniform1i(uPropSelLoc, IsPropSelectedLocked(prop.id) ? 1 : 0);
@@ -1557,6 +1613,9 @@ void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
 
     // 3D Terrain-Conforming Brush Preview Ring (Sculpt, Paint, Stamp, Scatter)
     DrawBrushPreviewRingLocked(viewProj, drawCalls);
+
+    // 3D Ruler Measurement Line & Endpoint Beacons
+    DrawRuler3dLocked(viewProj, drawCalls);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -1785,7 +1844,13 @@ float MapEditorRuntime::GetWorldSizeMeters() {
 void MapEditorRuntime::OrbitCamera(float deltaYawDeg, float deltaPitchDeg) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_camYawDeg += deltaYawDeg;
-    m_camPitchDeg = std::clamp(m_camPitchDeg + deltaPitchDeg, 3.0f, 88.0f);
+    if (m_walkModeActive && !m_walkThirdPerson) {
+        m_camPitchDeg = std::clamp(m_camPitchDeg - deltaPitchDeg, -65.0f, 65.0f);
+    } else if (m_walkModeActive) {
+        m_camPitchDeg = std::clamp(m_camPitchDeg + deltaPitchDeg, -5.0f, 65.0f);
+    } else {
+        m_camPitchDeg = std::clamp(m_camPitchDeg + deltaPitchDeg, 3.0f, 88.0f);
+    }
 }
 
 void MapEditorRuntime::PanCamera(float deltaNormX, float deltaNormY) {
@@ -2294,8 +2359,8 @@ void MapEditorRuntime::GetRulerState(float outData[11]) const {
     outData[5] = m_rulerB[0]; outData[6] = m_rulerB[1]; outData[7] = m_rulerB[2];
     if (m_rulerHasA && m_rulerHasB) {
         float mx = 0.5f * (m_rulerA[0] + m_rulerB[0]);
-        float my = 0.5f * (m_rulerA[1] + m_rulerB[1]) + 2.0f;
         float mz = 0.5f * (m_rulerA[2] + m_rulerB[2]);
+        float my = std::max(0.5f * (m_rulerA[1] + m_rulerB[1]), m_terrain.GetHeightAt(mx, mz)) + 3.0f;
         float eye[3];
         std::array<float, 16> view, proj, vp;
         ComputeCameraVectorsLocked(eye, view, proj, vp);
@@ -2758,6 +2823,70 @@ void MapEditorRuntime::DrawBrushPreviewRingLocked(const std::array<float, 16>& v
         };
         glBufferData(GL_ARRAY_BUFFER, sizeof(cross), cross, GL_DYNAMIC_DRAW);
         glDrawArrays(GL_LINES, 0, 4);
+        drawCalls++;
+    }
+
+    glDisableVertexAttribArray(0);
+}
+
+void MapEditorRuntime::DrawRuler3dLocked(const std::array<float, 16>& viewProj,
+                                          uint32_t& drawCalls) {
+    if (!m_rulerHasA) return;
+
+    glUseProgram(m_wireProgram);
+    glUniformMatrix4fv(glGetUniformLocation(m_wireProgram, "uMVP"), 1, GL_FALSE, viewProj.data());
+    GLint uColLoc = glGetUniformLocation(m_wireProgram, "uColor");
+    glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+    glLineWidth(4.5f);
+
+    auto drawBeacon = [&](const float pt[3], float rCol, float gCol, float bCol) {
+        glUniform4f(uColLoc, rCol, gCol, bCol, 1.0f);
+        float rad = std::clamp(m_camDist * 0.028f, 1.2f, 22.0f);
+        float topY = pt[1] + rad * 2.2f;
+        float verts[10 * 3] = {
+            pt[0], pt[1], pt[2], pt[0], topY, pt[2],
+            pt[0] - rad, pt[1] + 0.5f, pt[2], pt[0] + rad, pt[1] + 0.5f, pt[2],
+            pt[0], pt[1] + 0.5f, pt[2] - rad, pt[0], pt[1] + 0.5f, pt[2] + rad,
+            pt[0] - rad, pt[1] + 0.5f, pt[2], pt[0], pt[1] + 0.5f, pt[2] + rad,
+            pt[0] + rad, pt[1] + 0.5f, pt[2], pt[0], pt[1] + 0.5f, pt[2] - rad
+        };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINES, 0, 10);
+        drawCalls++;
+    };
+
+    drawBeacon(m_rulerA, 0.14f, 0.92f, 1.0f);
+    if (m_rulerHasB) {
+        drawBeacon(m_rulerB, 1.0f, 0.78f, 0.15f);
+
+        // Straight 3D chord between Point A and Point B (warm amber)
+        glDisable(GL_DEPTH_TEST);
+        glUniform4f(uColLoc, 1.0f, 0.76f, 0.18f, 0.95f);
+        float chord[2 * 3] = {
+            m_rulerA[0], m_rulerA[1] + 0.8f, m_rulerA[2],
+            m_rulerB[0], m_rulerB[1] + 0.8f, m_rulerB[2]
+        };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(chord), chord, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINES, 0, 2);
+        drawCalls++;
+        glEnable(GL_DEPTH_TEST);
+
+        // Terrain-hugging strip along AB (bright cyan)
+        constexpr int kSteps = 24;
+        float strip[(kSteps + 1) * 3];
+        for (int i = 0; i <= kSteps; ++i) {
+            float t = static_cast<float>(i) / kSteps;
+            float x = m_rulerA[0] + (m_rulerB[0] - m_rulerA[0]) * t;
+            float z = m_rulerA[2] + (m_rulerB[2] - m_rulerA[2]) * t;
+            strip[i * 3 + 0] = x;
+            strip[i * 3 + 1] = m_terrain.GetHeightAt(x, z) + 0.85f;
+            strip[i * 3 + 2] = z;
+        }
+        glUniform4f(uColLoc, 0.14f, 0.94f, 1.0f, 1.0f);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(strip), strip, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINE_STRIP, 0, kSteps + 1);
         drawCalls++;
     }
 
@@ -3945,6 +4074,106 @@ bool MapEditorRuntime::GetModelPreviewTriangles(const std::string& assetId, int3
         }
     }
     return !outTriData.empty();
+}
+
+void MapEditorRuntime::SetWalkMode(bool enabled, bool thirdPerson) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (enabled && !m_walkModeActive) {
+        m_savedCamTarget[0] = m_camTarget[0];
+        m_savedCamTarget[1] = m_camTarget[1];
+        m_savedCamTarget[2] = m_camTarget[2];
+        m_savedCamYawDeg = m_camYawDeg;
+        m_savedCamPitchDeg = m_camPitchDeg;
+        m_savedCamDist = m_camDist;
+
+        float ws = m_terrain.GetWorldSizeMeters();
+        float startX = std::clamp(m_camTarget[0], 4.0f, ws - 4.0f);
+        float startZ = std::clamp(m_camTarget[2], 4.0f, ws - 4.0f);
+        float groundY = m_terrain.GetHeightAt(startX, startZ);
+        if (m_waterEnabled && groundY < m_waterLevelMeters - 0.5f) {
+            groundY = m_waterLevelMeters - 0.5f;
+        }
+        m_walkPos[0] = startX;
+        m_walkPos[1] = groundY;
+        m_walkPos[2] = startZ;
+        m_walkMoveActivity = 0.0f;
+        m_walkModeActive = true;
+        m_walkThirdPerson = thirdPerson;
+        m_camPitchDeg = thirdPerson ? 18.0f : -2.0f;
+        if (thirdPerson) m_camDist = 11.0f;
+    } else if (enabled && m_walkModeActive) {
+        if (m_walkThirdPerson != thirdPerson) {
+            m_walkThirdPerson = thirdPerson;
+            m_camPitchDeg = thirdPerson ? 18.0f : -2.0f;
+            if (thirdPerson) m_camDist = 11.0f;
+        }
+    } else if (!enabled && m_walkModeActive) {
+        m_walkModeActive = false;
+        m_camTarget[0] = m_savedCamTarget[0];
+        m_camTarget[1] = m_savedCamTarget[1];
+        m_camTarget[2] = m_savedCamTarget[2];
+        m_camYawDeg = m_savedCamYawDeg;
+        m_camPitchDeg = std::clamp(m_savedCamPitchDeg, 3.0f, 88.0f);
+        m_camDist = std::clamp(m_savedCamDist, 0.8f, 4800.0f);
+    }
+}
+
+void MapEditorRuntime::WalkMoveInput(float strafeX, float forwardY, float speedMps, float deltaTime) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_walkModeActive) return;
+    float mag = std::sqrt(strafeX * strafeX + forwardY * forwardY);
+    if (mag < 0.03f) return;
+
+    float sx = strafeX, fy = forwardY;
+    if (mag > 1.0f) { sx /= mag; fy /= mag; mag = 1.0f; }
+
+    float yawRad = m_camYawDeg * kDegToRad;
+    float fwdX = -std::sin(yawRad);
+    float fwdZ = -std::cos(yawRad);
+    float rightX = std::cos(yawRad);
+    float rightZ = -std::sin(yawRad);
+
+    float dt = std::clamp(deltaTime, 0.005f, 0.1f);
+    float step = std::clamp(speedMps, 2.0f, 80.0f) * dt;
+    float ws = m_terrain.GetWorldSizeMeters();
+
+    float curX = m_walkPos[0];
+    float curZ = m_walkPos[2];
+    float curY = m_terrain.GetHeightAt(curX, curZ);
+
+    float candX = std::clamp(curX + (rightX * sx + fwdX * fy) * step, 2.0f, ws - 2.0f);
+    float candZ = std::clamp(curZ + (rightZ * sx + fwdZ * fy) * step, 2.0f, ws - 2.0f);
+    float candY = m_terrain.GetHeightAt(candX, candZ);
+
+    // Respect steep cliff slopes based on collision slope threshold when moving uphill
+    float horizDist = std::max(0.01f, std::hypot(candX - curX, candZ - curZ));
+    float slopeDeg = std::atan2(std::max(0.0f, candY - curY), horizDist) / kDegToRad;
+    float climbLimit = std::clamp(m_visual.maxWalkableSlopeDeg + 12.0f, 35.0f, 75.0f);
+    if (slopeDeg <= climbLimit) {
+        m_walkPos[0] = candX;
+        m_walkPos[2] = candZ;
+        if (m_waterEnabled && candY < m_waterLevelMeters - 0.5f) {
+            candY = m_waterLevelMeters - 0.5f;
+        }
+        m_walkPos[1] = candY;
+    } else {
+        // Wall slide X then Z cleanly
+        float tryX = std::clamp(curX + (rightX * sx + fwdX * fy) * step * 0.65f, 2.0f, ws - 2.0f);
+        float yX = m_terrain.GetHeightAt(tryX, curZ);
+        if (std::atan2(std::max(0.0f, yX - curY), std::max(0.01f, std::abs(tryX - curX))) / kDegToRad <= climbLimit) {
+            m_walkPos[0] = tryX;
+            m_walkPos[1] = m_waterEnabled ? std::max(yX, m_waterLevelMeters - 0.5f) : yX;
+        }
+    }
+    m_walkMoveActivity = mag;
+}
+
+void MapEditorRuntime::GetWalkPlayerPos(float outPos[4]) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    outPos[0] = m_walkPos[0];
+    outPos[1] = m_walkPos[1];
+    outPos[2] = m_walkPos[2];
+    outPos[3] = m_camYawDeg;
 }
 
 } // namespace qivforge::mapeditor

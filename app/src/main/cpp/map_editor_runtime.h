@@ -184,6 +184,11 @@ public:
     void ClearRulerPoints();
     void GetRulerState(float outData[11]) const; // [hasA, Ax,Ay,Az, hasB, Bx,By,Bz, midNormX, midNormY, midVisible]
 
+    // Phase 6: Test Play Mode (FPS / 3rd-Person Walk Preview)
+    void SetWalkMode(bool enabled, bool thirdPerson = false);
+    void WalkMoveInput(float strafeX, float forwardY, float speedMps = 14.0f, float deltaTime = 0.03f);
+    void GetWalkPlayerPos(float outPos[4]) const; // [x, y, z, yawDeg]
+
     // Undo / Redo (unified terrain + prop history)
     bool Undo();
     bool Redo();
@@ -377,6 +382,17 @@ private:
     float m_scatterMaxScale = 1.48f;
     std::string m_activeMarkerAsset = "marker_player";
 
+    // Phase 6: Test Play Walk Mode State
+    bool m_walkModeActive = false;
+    bool m_walkThirdPerson = false;
+    float m_walkPos[3] = {1225.0f, 30.0f, 1225.0f};
+    float m_walkAnimTime = 0.0f;
+    float m_walkMoveActivity = 0.0f;
+    float m_savedCamTarget[3] = {1225.0f, 30.0f, 1225.0f};
+    float m_savedCamYawDeg = 42.0f;
+    float m_savedCamPitchDeg = 36.0f;
+    float m_savedCamDist = 140.0f;
+
     // Unified Undo / Redo Stacks
     std::vector<UnifiedUndoRecord> m_undoTimeline;
     std::vector<UnifiedUndoRecord> m_redoTimeline;
@@ -461,6 +477,7 @@ private:
     void DrawTransformGizmoLocked(const float eye[3], const std::array<float, 16>& viewProj,
                                   uint32_t& drawCalls);
     void DrawBrushPreviewRingLocked(const std::array<float, 16>& viewProj, uint32_t& drawCalls);
+    void DrawRuler3dLocked(const std::array<float, 16>& viewProj, uint32_t& drawCalls);
     void UploadCustomLayerTexturesLocked();
     float NextRand01Locked() noexcept;
 };

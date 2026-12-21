@@ -7,10 +7,12 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,13 +25,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -44,6 +52,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 @Composable
 fun MapEditorScreen(
@@ -92,9 +102,14 @@ fun MapEditorScreen(
     // Performance & Godot Visual Settings
     var lowPolyPreview by remember { mutableStateOf(isLowRamDevice) }
     var lowRamSafeMode by remember { mutableStateOf(isLowRamDevice) }
+    var drawDistanceMeters by remember { mutableFloatStateOf(if (isLowRamDevice) 1600f else 3600f) }
     var cameraLockDuringPaint by remember { mutableStateOf(true) }
     var visualSettings by remember { mutableStateOf(MapVisualSettingsUi()) }
     var isPreviewPlaying by remember { mutableStateOf(false) }
+    var walkThirdPerson by remember { mutableStateOf(false) }
+    var walkSprint by remember { mutableStateOf(false) }
+    var walkPlayerPos by remember { mutableStateOf(FloatArray(4)) }
+    var viewportSizePx by remember { mutableStateOf(IntSize(1280, 720)) }
 
     // Mobile Glass HUD Dock States
     var leftDockOpen by remember { mutableStateOf(false) }
@@ -233,13 +248,14 @@ fun MapEditorScreen(
             maxScale = 1.48f
         )
         NativeBridge.mapSetActiveMarkerAsset(activeMarkerType.assetId)
+        NativeBridge.mapSetWalkMode(isPreviewPlaying, walkThirdPerson)
         NativeBridge.mapSetPlacementOptions(randomRotScaleOnPlace, autoAlignSlope, multiSelectMode)
         NativeBridge.mapSetPerfSettings(
             lowPoly = lowPolyPreview,
             lowRam = lowRamSafeMode,
             cameraLock = cameraLockDuringPaint,
             targetFps = if (lowRamSafeMode) 30 else 60,
-            drawDistMeters = if (lowRamSafeMode) 2600f else 4800f
+            drawDistMeters = drawDistanceMeters
         )
         NativeBridge.mapSetVisualSettings(
             wireframe = visualSettings.wireframe,
@@ -350,8 +366,8 @@ fun MapEditorScreen(
         selectedSplatLayer, stampPreset, stampSizeMeters, stampHeightMeters, stampRotationDeg,
         roadWidthMeters, roadAutoFlatten, waterEnabled, waterLevelMeters,
         scatterBiome, scatterDensity, scatterRandomScale, scatterRandomRot, activeMarkerType,
-        lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
-        visualSettings, isPreviewPlaying, randomRotScaleOnPlace, autoAlignSlope, multiSelectMode
+        lowPolyPreview, lowRamSafeMode, drawDistanceMeters, cameraLockDuringPaint,
+        visualSettings, isPreviewPlaying, walkThirdPerson, randomRotScaleOnPlace, autoAlignSlope, multiSelectMode
     ) {
         pushNativeSettings()
     }
@@ -361,8 +377,11 @@ fun MapEditorScreen(
         var ticks = 0
         while (isActive) {
             stats = NativeBridge.mapGetStats()
-            if (toolMode == MapToolMode.RULER) {
+            if (toolMode == MapToolMode.RULER || rulerReadout.hasA) {
                 rulerReadout = parseRulerState(NativeBridge.mapGetRulerState())
+            }
+            if (isPreviewPlaying) {
+                walkPlayerPos = NativeBridge.mapGetWalkPlayerPos()
             }
             delay(250)
             ticks++
@@ -777,8 +796,33 @@ fun MapEditorScreen(
                     isDirty = true
                     syncStateFromNative()
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewportSizePx = it }
             )
+
+            // Floating 3D Projected Distance Badge ("180.5 m") above Ruler Line Midpoint
+            if (!isPreviewPlaying && rulerReadout.hasA && rulerReadout.hasB && rulerReadout.midVisible) {
+                val px = (rulerReadout.midNormX * viewportSizePx.width).roundToInt()
+                    .coerceIn(72, (viewportSizePx.width - 90).coerceAtLeast(72))
+                val py = (rulerReadout.midNormY * viewportSizePx.height).roundToInt()
+                    .coerceIn(48, (viewportSizePx.height - 64).coerceAtLeast(48))
+                Surface(
+                    color = Color(0xE612151C),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .offset { IntOffset(px - 44, py - 20) }
+                        .border(1.2.dp, GodotHudColors.CyanGlow, RoundedCornerShape(8.dp))
+                ) {
+                    Text(
+                        text = "${"%.1f".format(rulerReadout.distance3dMeters())} m",
+                        color = GodotHudColors.CyanGlow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
 
             // 2. HUD Overlay Grid (Left Dock + Center Viewport Controls + Right Dock + Bottom Tool Bar)
             Column(modifier = Modifier.fillMaxSize()) {
@@ -909,8 +953,8 @@ fun MapEditorScreen(
                             }
                         }
 
-                        // Active Ruler HUD Readout
-                        if (!isPreviewPlaying && toolMode == MapToolMode.RULER) {
+                        // Active Ruler HUD Readout (stays visible while B exists or Ruler active)
+                        if (!isPreviewPlaying && (toolMode == MapToolMode.RULER || rulerReadout.hasB)) {
                             Surface(
                                 color = GodotHudColors.CharcoalBg.copy(alpha = 0.88f),
                                 shape = RoundedCornerShape(8.dp),
@@ -945,6 +989,80 @@ fun MapEditorScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        // Collision Slope Heatmap Legend Strip
+                        if (visualSettings.collisionHeatmap) {
+                            Surface(
+                                color = GodotHudColors.CharcoalBg.copy(alpha = 0.84f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.border(1.dp, GodotHudColors.BorderGlow, RoundedCornerShape(6.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(GodotHudColors.SuccessGreen))
+                                    Text("Walkable <= ${visualSettings.maxWalkableSlopeDeg.toInt()}°", color = GodotHudColors.SuccessGreen, fontSize = 9.sp)
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(GodotHudColors.DangerRed))
+                                    Text("Steep / Unclimbable", color = GodotHudColors.DangerRed, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    // Test Play Walk Mode On-Screen Joystick & Controls
+                    if (isPreviewPlaying) {
+                        VirtualWalkJoystick(
+                            sprintEnabled = walkSprint,
+                            onMoveInput = { sx, fy ->
+                                val spd = if (walkSprint) 34.0f else 14.0f
+                                NativeBridge.mapWalkMove(sx, fy, spd, 0.025f)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 10.dp, bottom = 10.dp)
+                        )
+                        Surface(
+                            color = GodotHudColors.CharcoalBg.copy(alpha = 0.84f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 10.dp, bottom = 12.dp)
+                                .border(1.dp, GodotHudColors.BorderGlow, RoundedCornerShape(10.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "Pos (${walkPlayerPos[0].toInt()}m, Alt ${"%.1f".format(walkPlayerPos[1])}m, ${walkPlayerPos[2].toInt()}m)",
+                                    color = GodotHudColors.CyanGlow,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = walkThirdPerson,
+                                        onClick = { walkThirdPerson = !walkThirdPerson },
+                                        label = { Text(if (walkThirdPerson) "3rd Person" else "1st Person", fontSize = 10.sp) },
+                                        modifier = Modifier.height(26.dp)
+                                    )
+                                    FilterChip(
+                                        selected = walkSprint,
+                                        onClick = { walkSprint = !walkSprint },
+                                        label = { Text(if (walkSprint) "Sprint" else "Walk", fontSize = 10.sp) },
+                                        modifier = Modifier.height(26.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Drag screen to look · Joystick to walk terrain",
+                                    color = GodotHudColors.TextMuted,
+                                    fontSize = 9.sp
+                                )
                             }
                         }
                     }
@@ -1031,6 +1149,7 @@ fun MapEditorScreen(
                                 brushFalloff = brushFalloff,
                                 selectedSplatLayer = selectedSplatLayer,
                                 visualSettings = visualSettings,
+                                drawDistanceMeters = drawDistanceMeters,
                                 opacity = rightDockOpacity,
                                 miniMode = rightDockMini,
                                 onOpacityChange = { rightDockOpacity = it },
@@ -1046,6 +1165,8 @@ fun MapEditorScreen(
                                 onGridSnapStepChange = { step ->
                                     visualSettings = visualSettings.copy(gridSnapMeters = step)
                                 },
+                                onDrawDistanceChange = { drawDistanceMeters = it },
+                                onVisualSettingsChange = { visualSettings = it },
                                 onFocusSelected = { NativeBridge.mapFocusSelected() },
                                 onSnapToGround = {
                                     if (NativeBridge.mapSnapSelectedPropsToTerrain(alignToSlope = false)) {
@@ -2326,6 +2447,74 @@ private fun AssetThumbnailCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun VirtualWalkJoystick(
+    sprintEnabled: Boolean,
+    onMoveInput: (strafeX: Float, forwardY: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var knobOffset by remember { mutableStateOf(Offset.Zero) }
+    var padRadiusPx by remember { mutableFloatStateOf(120f) }
+    val currentMove by rememberUpdatedState(onMoveInput)
+
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            val mag = hypot(knobOffset.x, knobOffset.y)
+            if (mag > 4f) {
+                val maxR = padRadiusPx.coerceAtLeast(24f)
+                val sx = (knobOffset.x / maxR).coerceIn(-1f, 1f)
+                val fy = (-knobOffset.y / maxR).coerceIn(-1f, 1f)
+                currentMove(sx, fy)
+            }
+            delay(25)
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(116.dp)
+            .clip(CircleShape)
+            .background(Color(0x8812151C))
+            .border(1.5.dp, if (sprintEnabled) GodotHudColors.WarningAmber else GodotHudColors.CyanGlow.copy(alpha = 0.72f), CircleShape)
+            .onSizeChanged { padRadiusPx = (it.width * 0.36f).coerceAtLeast(24f) }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { start ->
+                        val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val d = start - c
+                        val maxR = size.width * 0.36f
+                        val l = hypot(d.x, d.y)
+                        knobOffset = if (l > maxR && l > 1f) d * (maxR / l) else d
+                    },
+                    onDragEnd = { knobOffset = Offset.Zero },
+                    onDragCancel = { knobOffset = Offset.Zero }
+                ) { change, dragAmount ->
+                    change.consume()
+                    val next = knobOffset + dragAmount
+                    val maxR = size.width * 0.36f
+                    val l = hypot(next.x, next.y)
+                    knobOffset = if (l > maxR && l > 1f) next * (maxR / l) else next
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+            drawCircle(
+                color = Color.White.copy(alpha = 0.14f),
+                radius = size.minDimension * 0.38f,
+                center = c,
+                style = Stroke(width = 2f)
+            )
+            drawCircle(
+                color = if (sprintEnabled) GodotHudColors.WarningAmber else GodotHudColors.CyanGlow,
+                radius = 18.dp.toPx(),
+                center = c + knobOffset
+            )
+        }
     }
 }
 

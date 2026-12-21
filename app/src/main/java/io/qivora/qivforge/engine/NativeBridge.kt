@@ -333,6 +333,20 @@ object NativeBridge {
     fun mapGetModelPreviewTriangles(assetId: String, maxTris: Int = 96): FloatArray? =
         if (isLoaded) nativeMapGetModelPreviewTriangles(assetId, maxTris) else null
 
+    fun mapSetWalkMode(enabled: Boolean, thirdPerson: Boolean = false) {
+        if (isLoaded) nativeMapSetWalkMode(enabled, thirdPerson)
+    }
+
+    fun mapWalkMove(strafeX: Float, forwardY: Float, speedMps: Float = 14f, dt: Float = 0.025f) {
+        if (isLoaded) nativeMapWalkMove(strafeX, forwardY, speedMps, dt)
+    }
+
+    fun mapGetWalkPlayerPos(): FloatArray {
+        val out = FloatArray(4)
+        if (isLoaded) nativeMapGetWalkPlayerPos(out)
+        return out
+    }
+
     fun mapSetPerfSettings(
         lowPoly: Boolean,
         lowRam: Boolean,
@@ -757,4 +771,7 @@ object NativeBridge {
     private external fun nativeMapApplyScatterAt(worldX: Float, worldZ: Float, atCameraTarget: Boolean): Int
     private external fun nativeMapSetActiveMarkerAsset(assetId: String)
     private external fun nativeMapGetModelPreviewTriangles(assetId: String, maxTris: Int): FloatArray?
+    private external fun nativeMapSetWalkMode(enabled: Boolean, thirdPerson: Boolean)
+    private external fun nativeMapWalkMove(strafeX: Float, forwardY: Float, speedMps: Float, dt: Float)
+    private external fun nativeMapGetWalkPlayerPos(outPos: FloatArray)
 }

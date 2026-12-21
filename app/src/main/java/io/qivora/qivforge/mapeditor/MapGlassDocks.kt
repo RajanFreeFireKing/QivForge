@@ -457,6 +457,7 @@ fun InspectorGlassDock(
     brushFalloff: Int,
     selectedSplatLayer: Int,
     visualSettings: MapVisualSettingsUi,
+    drawDistanceMeters: Float = 2600f,
     opacity: Float,
     miniMode: Boolean,
     onOpacityChange: (Float) -> Unit,
@@ -467,6 +468,8 @@ fun InspectorGlassDock(
     onBrushFalloffChange: (Int) -> Unit,
     onSelectSplatLayer: (Int) -> Unit,
     onGridSnapStepChange: (Float) -> Unit,
+    onDrawDistanceChange: (Float) -> Unit = {},
+    onVisualSettingsChange: (MapVisualSettingsUi) -> Unit = {},
     onFocusSelected: () -> Unit,
     onSnapToGround: () -> Unit,
     onSnapAndAlignSelected: () -> Unit = {},
@@ -751,6 +754,82 @@ fun InspectorGlassDock(
                         }
                     }
                 }
+            }
+
+            HorizontalDivider(color = GodotHudColors.BorderSubtle)
+
+            // Phase 6: World Lighting, Collision Slope Limit & Draw Distance Culling
+            Text("World, Sun & Culling", color = GodotHudColors.CyanGlow, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+
+            Column {
+                val todLabel = when {
+                    visualSettings.sunElevDeg < 18f -> "Dawn/Sunset"
+                    visualSettings.sunElevDeg < 38f -> "Golden"
+                    visualSettings.sunElevDeg < 66f -> "Midday"
+                    else -> "Overhead"
+                }
+                Text("Sun Angle: ${visualSettings.sunElevDeg.toInt()}° ($todLabel)", color = GodotHudColors.TextMuted, fontSize = 10.sp)
+                Slider(
+                    value = visualSettings.sunElevDeg,
+                    onValueChange = { onVisualSettingsChange(visualSettings.copy(sunElevDeg = it)) },
+                    valueRange = 5f..88f,
+                    modifier = Modifier.height(24.dp)
+                )
+            }
+            Column {
+                Text("Sun Azimuth: ${visualSettings.sunAzimDeg.toInt()}°", color = GodotHudColors.TextMuted, fontSize = 10.sp)
+                Slider(
+                    value = visualSettings.sunAzimDeg,
+                    onValueChange = { onVisualSettingsChange(visualSettings.copy(sunAzimDeg = it)) },
+                    valueRange = 0f..360f,
+                    modifier = Modifier.height(24.dp)
+                )
+            }
+            Column {
+                Text("Distance Fog: ${(visualSettings.fogDensity * 100).toInt()}%", color = GodotHudColors.TextMuted, fontSize = 10.sp)
+                Slider(
+                    value = visualSettings.fogDensity,
+                    onValueChange = { onVisualSettingsChange(visualSettings.copy(fogDensity = it)) },
+                    valueRange = 0f..2.0f,
+                    modifier = Modifier.height(24.dp)
+                )
+            }
+            Column {
+                Text("Draw Culling: ${drawDistanceMeters.toInt()} m", color = GodotHudColors.TextMuted, fontSize = 10.sp)
+                Slider(
+                    value = drawDistanceMeters,
+                    onValueChange = onDrawDistanceChange,
+                    valueRange = 250f..4800f,
+                    modifier = Modifier.height(24.dp)
+                )
+            }
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Walk Slope: ${visualSettings.maxWalkableSlopeDeg.toInt()}°",
+                        color = if (visualSettings.collisionHeatmap) GodotHudColors.SuccessGreen else GodotHudColors.TextMuted,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = if (visualSettings.collisionHeatmap) "Heatmap ON" else "Heatmap OFF",
+                        color = if (visualSettings.collisionHeatmap) GodotHudColors.SuccessGreen else GodotHudColors.CyanGlow,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            onVisualSettingsChange(visualSettings.copy(collisionHeatmap = !visualSettings.collisionHeatmap))
+                        }
+                    )
+                }
+                Slider(
+                    value = visualSettings.maxWalkableSlopeDeg,
+                    onValueChange = { onVisualSettingsChange(visualSettings.copy(maxWalkableSlopeDeg = it)) },
+                    valueRange = 18f..70f,
+                    modifier = Modifier.height(24.dp)
+                )
             }
         }
     }
