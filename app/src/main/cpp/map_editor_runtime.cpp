@@ -1,0 +1,1909 @@
+#include "map_editor_runtime.h"
+
+#include <android/log.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <sstream>
+
+#define LOG_TAG "QivMapEditor"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace qivforge::mapeditor {
+
+namespace {
+
+constexpr float kPi = 3.1415926535f;
+constexpr float kDegToRad = kPi / 180.0f;
+
+std::array<float, 16> IdentityMat4() {
+    return {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    };
+}
+
+std::array<float, 16> MulMat4(const std::array<float, 16>& a, const std::array<float, 16>& b) {
+    std::array<float, 16> out{};
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            out[col * 4 + row] =
+                a[0 * 4 + row] * b[col * 4 + 0] +
+                a[1 * 4 + row] * b[col * 4 + 1] +
+                a[2 * 4 + row] * b[col * 4 + 2] +
+                a[3 * 4 + row] * b[col * 4 + 3];
+        }
+    }
+    return out;
+}
+
+std::array<float, 16> LookAtMat4(const float eye[3], const float center[3], const float up[3]) {
+    float fx = center[0] - eye[0];
+    float fy = center[1] - eye[1];
+    float fz = center[2] - eye[2];
+    float fl = std::sqrt(fx * fx + fy * fy + fz * fz);
+    if (fl < 1e-6f) fl = 1.0f;
+    fx /= fl; fy /= fl; fz /= fl;
+
+    float sx = fy * up[2] - fz * up[1];
+    float sy = fz * up[0] - fx * up[2];
+    float sz = fx * up[1] - fy * up[0];
+    float sl = std::sqrt(sx * sx + sy * sy + sz * sz);
+    if (sl < 1e-6f) { sx = 1.0f; sy = 0.0f; sz = 0.0f; sl = 1.0f; }
+    sx /= sl; sy /= sl; sz /= sl;
+
+    float ux = sy * fz - sz * fy;
+    float uy = sz * fx - sx * fz;
+    float uz = sx * fy - sy * fx;
+
+    std::array<float, 16> m{};
+    m[0] = sx;  m[1] = ux;  m[2] = -fx; m[3] = 0.0f;
+    m[4] = sy;  m[5] = uy;  m[6] = -fy; m[7] = 0.0f;
+    m[8] = sz;  m[9] = uz;  m[10] = -fz; m[11] = 0.0f;
+    m[12] = -(sx * eye[0] + sy * eye[1] + sz * eye[2]);
+    m[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
+    m[14] = (fx * eye[0] + fy * eye[1] + fz * eye[2]);
+    m[15] = 1.0f;
+    return m;
+}
+
+std::array<float, 16> PerspectiveMat4(float fovDeg, float aspect, float nearZ, float farZ) {
+    float f = 1.0f / std::tan(fovDeg * 0.5f * kDegToRad);
+    std::array<float, 16> m{};
+    m[0] = f / std::max(0.1f, aspect);
+    m[5] = f;
+    m[10] = (farZ + nearZ) / (nearZ - farZ);
+    m[11] = -1.0f;
+    m[14] = (2.0f * farZ * nearZ) / (nearZ - farZ);
+    return m;
+}
+
+std::array<float, 16> ComposeEulerTRS(const float pos[3], const float rotDeg[3], const float scale[3]) {
+    float rx = rotDeg[0] * kDegToRad;
+    float ry = rotDeg[1] * kDegToRad;
+    float rz = rotDeg[2] * kDegToRad;
+    float cx = std::cos(rx), sx = std::sin(rx);
+    float cy = std::cos(ry), sy = std::sin(ry);
+    float cz = std::cos(rz), sz = std::sin(rz);
+
+    // Rotation = Ry * Rx * Rz (column-major)
+    std::array<float, 16> m{};
+    m[0] = (cy * cz + sy * sx * sz) * scale[0];
+    m[1] = (cx * sz) * scale[0];
+    m[2] = (-sy * cz + cy * sx * sz) * scale[0];
+    m[3] = 0.0f;
+
+    m[4] = (-cy * sz + sy * sx * cz) * scale[1];
+    m[5] = (cx * cz) * scale[1];
+    m[6] = (sy * sz + cy * sx * cz) * scale[1];
+    m[7] = 0.0f;
+
+    m[8]  = (sy * cx) * scale[2];
+    m[9]  = (-sx) * scale[2];
+    m[10] = (cy * cx) * scale[2];
+    m[11] = 0.0f;
+
+    m[12] = pos[0];
+    m[13] = pos[1];
+    m[14] = pos[2];
+    m[15] = 1.0f;
+    return m;
+}
+
+bool InvertMat4(const std::array<float, 16>& m, std::array<float, 16>& invOut) {
+    float inv[16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] +
+             m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] -
+             m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] +
+             m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] -
+              m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] -
+             m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] +
+             m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] -
+             m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] +
+              m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] +
+             m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] -
+             m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] +
+              m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] -
+              m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] -
+             m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] +
+             m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] -
+              m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] +
+              m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+
+    float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (std::abs(det) < 1e-12f) return false;
+    det = 1.0f / det;
+    for (int i = 0; i < 16; ++i) invOut[i] = inv[i] * det;
+    return true;
+}
+
+GLuint CompileShader(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    if (!s) return 0;
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+        LOGE("Shader compile error: %s", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+GLuint LinkProgram(const char* vsSrc, const char* fsSrc) {
+    GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc);
+    GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 0;
+    }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+        LOGE("Program link error: %s", log);
+        glDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
+float Hash2D(int x, int y, int seed) {
+    uint32_t h = static_cast<uint32_t>(x * 374761393 + y * 668265263 + seed * 1442695041);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h = h ^ (h >> 16);
+    return static_cast<float>(h & 0xFFFFu) / 65535.0f;
+}
+
+float TileableNoise(float u, float v, int period, int seed) {
+    float x = u * period;
+    float y = v * period;
+    int x0 = static_cast<int>(std::floor(x)) % period; if (x0 < 0) x0 += period;
+    int y0 = static_cast<int>(std::floor(y)) % period; if (y0 < 0) y0 += period;
+    int x1 = (x0 + 1) % period;
+    int y1 = (y0 + 1) % period;
+    float fx = x - std::floor(x);
+    float fy = y - std::floor(y);
+    fx = fx * fx * (3.0f - 2.0f * fx);
+    fy = fy * fy * (3.0f - 2.0f * fy);
+    float a = Hash2D(x0, y0, seed);
+    float b = Hash2D(x1, y0, seed);
+    float c = Hash2D(x0, y1, seed);
+    float d = Hash2D(x1, y1, seed);
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+}
+
+// Ray-sphere intersection test
+bool RayIntersectsSphere(const float o[3], const float d[3], const float c[3], float radius, float& outT) {
+    float lx = o[0] - c[0];
+    float ly = o[1] - c[1];
+    float lz = o[2] - c[2];
+    float b = lx * d[0] + ly * d[1] + lz * d[2];
+    float cVal = lx * lx + ly * ly + lz * lz - radius * radius;
+    float disc = b * b - cVal;
+    if (disc < 0.0f) return false;
+    float t = -b - std::sqrt(disc);
+    if (t < 0.0f) t = -b + std::sqrt(disc);
+    if (t < 0.0f) return false;
+    outT = t;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Shaders (OpenGL ES 3.0)
+// ---------------------------------------------------------------------------
+const char* kSkyVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+out vec2 vUv;
+void main() {
+    vUv = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.9999, 1.0);
+}
+)";
+
+const char* kSkyFS = R"(#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 FragColor;
+void main() {
+    vec3 horizon = vec3(0.68, 0.80, 0.90);
+    vec3 zenith  = vec3(0.20, 0.44, 0.74);
+    float t = clamp(vUv.y, 0.0, 1.0);
+    FragColor = vec4(mix(horizon, zenith, pow(t, 0.75)), 1.0);
+}
+)";
+
+const char* kTerrainVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNorm;
+layout(location = 2) in vec2 aUV;
+
+uniform mat4 uViewProj;
+uniform vec2 uChunkOffset;
+uniform float uWorldSize;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec2 vWorldUV;
+
+void main() {
+    vec3 wp = vec3(aPos.x + uChunkOffset.x, aPos.y, aPos.z + uChunkOffset.y);
+    vWorldPos = wp;
+    vNormal = aNorm;
+    vWorldUV = wp.xz / max(1.0, uWorldSize);
+    gl_Position = uViewProj * vec4(wp, 1.0);
+}
+)";
+
+const char* kTerrainFS = R"(#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec2 vWorldUV;
+
+uniform sampler2D uSplatTex;
+uniform sampler2D uGrassTex;
+uniform sampler2D uSandTex;
+uniform sampler2D uRockTex;
+uniform sampler2D uRoadTex;
+
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+uniform vec3 uBrushPos;
+uniform float uBrushRadius;
+uniform int uBrushActive;
+uniform vec3 uBrushColor;
+
+out vec4 FragColor;
+
+void main() {
+    vec4 splat = texture(uSplatTex, clamp(vWorldUV, 0.001, 0.999));
+    float wSum = splat.r + splat.g + splat.b + splat.a;
+    if (wSum < 0.001) {
+        splat = vec4(1.0, 0.0, 0.0, 0.0);
+    } else {
+        splat /= wSum;
+    }
+
+    // Dual-frequency tiling reduces distant texture repetition across 2450m
+    vec2 uvNear = vWorldPos.xz * 0.085;
+    vec2 uvFar  = vWorldPos.xz * 0.017;
+
+    vec3 cGrass = mix(texture(uGrassTex, uvNear).rgb, texture(uGrassTex, uvFar).rgb, 0.35);
+    vec3 cSand  = mix(texture(uSandTex, uvNear).rgb,  texture(uSandTex, uvFar).rgb, 0.35);
+    vec3 cRock  = mix(texture(uRockTex, uvNear).rgb,  texture(uRockTex, uvFar).rgb, 0.40);
+    vec3 cRoad  = mix(texture(uRoadTex, uvNear * 1.4).rgb, texture(uRoadTex, uvFar * 1.4).rgb, 0.25);
+
+    vec3 albedo = cGrass * splat.r + cSand * splat.g + cRock * splat.b + cRoad * splat.a;
+
+    // Subtle steep slope rock accent for 3D terrain readability
+    vec3 N = normalize(vNormal);
+    float steep = clamp((0.78 - N.y) * 2.5, 0.0, 0.45);
+    albedo = mix(albedo, cRock * 0.9, steep * (1.0 - splat.a));
+
+    vec3 L = normalize(-uSunDir);
+    float ndotl = max(dot(N, L), 0.0);
+    float hemi = 0.5 + 0.5 * N.y;
+    vec3 ambient = mix(vec3(0.22, 0.23, 0.26), vec3(0.42, 0.50, 0.60), hemi);
+    vec3 lit = albedo * (ambient + vec3(1.02, 0.97, 0.88) * ndotl * 0.95);
+
+    // Subtle grid line overlay every 50m for map scale feel
+    vec2 grid = abs(fract(vWorldPos.xz / 50.0 - 0.5) - 0.5) / fwidth(vWorldPos.xz / 50.0);
+    float line = 1.0 - min(min(grid.x, grid.y), 1.0);
+    lit = mix(lit, lit * 0.86 + vec3(0.05), line * 0.18);
+
+    // Atmospheric distance fog
+    float dist = length(uCamPos - vWorldPos);
+    float fogFactor = clamp((dist - 750.0) / 2400.0, 0.0, 0.82);
+    vec3 fogColor = vec3(0.68, 0.80, 0.90);
+    vec3 finalCol = mix(lit, fogColor, fogFactor);
+
+    // Interactive Sculpt / Paint Brush Ring
+    if (uBrushActive != 0 && uBrushRadius > 0.1) {
+        float bd = length(vWorldPos.xz - uBrushPos.xz);
+        float ringWidth = max(0.8, uBrushRadius * 0.045);
+        float ring = 1.0 - smoothstep(0.0, ringWidth, abs(bd - uBrushRadius));
+        float innerGlow = (bd < uBrushRadius) ? 0.10 : 0.0;
+        finalCol = mix(finalCol, uBrushColor, clamp(ring * 0.88 + innerGlow, 0.0, 0.9));
+    }
+
+    FragColor = vec4(finalCol, 1.0);
+}
+)";
+
+const char* kPropVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNorm;
+layout(location = 2) in vec2 aUV;
+layout(location = 3) in vec4 aColor;
+
+uniform mat4 uMVP;
+uniform mat4 uModel;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec2 vUV;
+out vec4 vColor;
+
+void main() {
+    vec4 wp = uModel * vec4(aPos, 1.0);
+    vWorldPos = wp.xyz;
+    vNormal = mat3(uModel) * aNorm;
+    vUV = aUV;
+    vColor = aColor;
+    gl_Position = uMVP * vec4(aPos, 1.0);
+}
+)";
+
+const char* kPropFS = R"(#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec2 vUV;
+in vec4 vColor;
+
+uniform vec4 uBaseColor;
+uniform sampler2D uAlbedoTex;
+uniform int uHasTexture;
+uniform int uSelected;
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+
+out vec4 FragColor;
+
+void main() {
+    vec4 texCol = (uHasTexture != 0) ? texture(uAlbedoTex, vUV) : vec4(1.0);
+    if (texCol.a < 0.2) discard;
+
+    vec3 albedo = uBaseColor.rgb * vColor.rgb * texCol.rgb;
+    vec3 N = normalize(vNormal);
+    vec3 L = normalize(-uSunDir);
+    float ndotl = abs(dot(N, L)) * 0.7 + max(dot(N, L), 0.0) * 0.35;
+    vec3 lit = albedo * (vec3(0.36, 0.40, 0.46) + vec3(1.0, 0.96, 0.88) * ndotl * 0.85);
+
+    if (uSelected != 0) {
+        vec3 V = normalize(uCamPos - vWorldPos);
+        float rim = pow(1.0 - max(abs(dot(N, V)), 0.0), 2.0);
+        lit = mix(lit, vec3(0.15, 0.92, 1.0), 0.16 + rim * 0.55);
+    }
+
+    float dist = length(uCamPos - vWorldPos);
+    float fogFactor = clamp((dist - 750.0) / 2400.0, 0.0, 0.80);
+    vec3 finalCol = mix(lit, vec3(0.68, 0.80, 0.90), fogFactor);
+    FragColor = vec4(finalCol, 1.0);
+}
+)";
+
+const char* kWireVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+uniform mat4 uMVP;
+void main() {
+    gl_Position = uMVP * vec4(aPos, 1.0);
+}
+)";
+
+const char* kWireFS = R"(#version 300 es
+precision highp float;
+uniform vec4 uColor;
+out vec4 FragColor;
+void main() {
+    FragColor = uColor;
+}
+)";
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// MapEditorRuntime Singleton & Lifecycle
+// ---------------------------------------------------------------------------
+MapEditorRuntime& MapEditorRuntime::Instance() {
+    static MapEditorRuntime s_instance;
+    return s_instance;
+}
+
+MapEditorRuntime::MapEditorRuntime() {
+    InitializeDefaultMap();
+}
+
+MapEditorRuntime::~MapEditorRuntime() {
+    ReleaseGlResourcesLocked();
+}
+
+void MapEditorRuntime::InitializeDefaultMap() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_terrain.GenerateSampleTerrain(2450.0f);
+    RegisterPresetAssets();
+
+    // Place a friendly starter landmark cluster near map center so the 3D scene is alive right away
+    m_props.clear();
+    m_nextPropId = 1;
+    m_undoTimeline.clear();
+    m_redoTimeline.clear();
+
+    auto placeQuiet = [&](const std::string& asset, float x, float z, float yaw, float sc) {
+        auto it = m_models.find(asset);
+        if (it == m_models.end()) return;
+        PropInstance inst;
+        inst.id = m_nextPropId++;
+        inst.assetId = asset;
+        inst.name = it->second.displayName + "_" + std::to_string(inst.id);
+        float groundY = m_terrain.GetHeightAt(x, z);
+        float minY = it->second.model.minBounds[1];
+        inst.pos[0] = x;
+        inst.pos[1] = groundY - (minY < 0.0f ? minY * sc : 0.0f);
+        inst.pos[2] = z;
+        inst.rot[1] = yaw;
+        inst.scale[0] = inst.scale[1] = inst.scale[2] = sc;
+        inst.activeAnimIndex = (asset == "character") ? 1 : 0;
+        inst.animPlaying = true;
+        m_props.push_back(inst);
+    };
+
+    placeQuiet("house", 1210.0f, 1215.0f, 25.0f, 2.2f);
+    placeQuiet("tree", 1236.0f, 1205.0f, 15.0f, 2.5f);
+    placeQuiet("tree", 1192.0f, 1235.0f, 95.0f, 2.1f);
+    placeQuiet("rock", 1245.0f, 1236.0f, 40.0f, 2.0f);
+    placeQuiet("character", 1222.0f, 1228.0f, 180.0f, 2.4f);
+    m_selectedPropId = m_props.empty() ? 0 : m_props.back().id;
+
+    FocusCameraOnCenter();
+    m_stats.loadedChunks = static_cast<uint32_t>(m_terrain.GetLoadedChunkCount());
+    m_stats.propCount = static_cast<uint32_t>(m_props.size());
+}
+
+void MapEditorRuntime::ReleaseGlResourcesLocked() {
+    if (!m_glReady) return;
+    if (m_terrainProgram) { glDeleteProgram(m_terrainProgram); m_terrainProgram = 0; }
+    if (m_propProgram)    { glDeleteProgram(m_propProgram);    m_propProgram = 0; }
+    if (m_wireProgram)    { glDeleteProgram(m_wireProgram);    m_wireProgram = 0; }
+    if (m_skyProgram)     { glDeleteProgram(m_skyProgram);     m_skyProgram = 0; }
+    if (m_splatTex)       { glDeleteTextures(1, &m_splatTex);  m_splatTex = 0; }
+    for (int i = 0; i < 4; ++i) {
+        if (m_layerTextures[i]) { glDeleteTextures(1, &m_layerTextures[i]); m_layerTextures[i] = 0; }
+    }
+    if (m_dynamicSkinVbo) { glDeleteBuffers(1, &m_dynamicSkinVbo); m_dynamicSkinVbo = 0; }
+    if (m_wireBoxVbo)     { glDeleteBuffers(1, &m_wireBoxVbo);     m_wireBoxVbo = 0; }
+    if (m_skyVbo)         { glDeleteBuffers(1, &m_skyVbo);         m_skyVbo = 0; }
+
+    for (auto& [_, chunk] : m_gpuChunks) {
+        if (chunk.vbo) glDeleteBuffers(1, &chunk.vbo);
+        if (chunk.ibo) glDeleteBuffers(1, &chunk.ibo);
+    }
+    m_gpuChunks.clear();
+
+    for (auto& [_, reg] : m_models) {
+        for (auto& gm : reg.gpuMeshes) {
+            if (gm.vbo) glDeleteBuffers(1, &gm.vbo);
+            if (gm.ibo) glDeleteBuffers(1, &gm.ibo);
+            gm.vbo = 0; gm.ibo = 0; gm.hasGpuBuffers = false;
+        }
+        for (auto& dt : reg.decodedTextures) {
+            if (dt.glTexId) { glDeleteTextures(1, &dt.glTexId); dt.glTexId = 0; }
+            dt.needsUpload = !dt.rgba.empty();
+        }
+    }
+    m_glReady = false;
+}
+
+bool MapEditorRuntime::InitGlShadersLocked() {
+    m_skyProgram = LinkProgram(kSkyVS, kSkyFS);
+    m_terrainProgram = LinkProgram(kTerrainVS, kTerrainFS);
+    m_propProgram = LinkProgram(kPropVS, kPropFS);
+    m_wireProgram = LinkProgram(kWireVS, kWireFS);
+    return m_skyProgram && m_terrainProgram && m_propProgram && m_wireProgram;
+}
+
+void MapEditorRuntime::CreateProceduralTerrainTexturesLocked() {
+    const int size = m_perf.lowRamSafeMode ? 128 : 256;
+    std::vector<uint8_t> pixels(static_cast<size_t>(size) * size * 4);
+
+    auto makeTex = [&](int idx, auto&& genPixel) {
+        for (int y = 0; y < size; ++y) {
+            float v = static_cast<float>(y) / size;
+            for (int x = 0; x < size; ++x) {
+                float u = static_cast<float>(x) / size;
+                uint8_t r = 0, g = 0, b = 0;
+                genPixel(u, v, x, y, r, g, b);
+                size_t p = (static_cast<size_t>(y) * size + x) * 4;
+                pixels[p + 0] = r; pixels[p + 1] = g; pixels[p + 2] = b; pixels[p + 3] = 255;
+            }
+        }
+        if (m_layerTextures[idx]) glDeleteTextures(1, &m_layerTextures[idx]);
+        glGenTextures(1, &m_layerTextures[idx]);
+        glBindTexture(GL_TEXTURE_2D, m_layerTextures[idx]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    };
+
+    // 0: Grass
+    makeTex(0, [](float u, float v, int, int, uint8_t& r, uint8_t& g, uint8_t& b) {
+        float n1 = TileableNoise(u, v, 8, 11);
+        float n2 = TileableNoise(u, v, 32, 29);
+        float blade = TileableNoise(u * 2.0f, v * 0.5f, 48, 41);
+        float val = n1 * 0.5f + n2 * 0.3f + blade * 0.2f;
+        r = static_cast<uint8_t>(std::clamp(48.0f + val * 44.0f, 0.0f, 255.0f));
+        g = static_cast<uint8_t>(std::clamp(98.0f + val * 62.0f, 0.0f, 255.0f));
+        b = static_cast<uint8_t>(std::clamp(34.0f + val * 28.0f, 0.0f, 255.0f));
+    });
+
+    // 1: Sand
+    makeTex(1, [](float u, float v, int, int, uint8_t& r, uint8_t& g, uint8_t& b) {
+        float ripple = 0.5f + 0.5f * std::sin((u * 10.0f + TileableNoise(u, v, 8, 53) * 1.6f) * 6.283f);
+        float grain = TileableNoise(u, v, 48, 67);
+        float val = ripple * 0.45f + grain * 0.55f;
+        r = static_cast<uint8_t>(std::clamp(196.0f + val * 38.0f, 0.0f, 255.0f));
+        g = static_cast<uint8_t>(std::clamp(172.0f + val * 34.0f, 0.0f, 255.0f));
+        b = static_cast<uint8_t>(std::clamp(112.0f + val * 26.0f, 0.0f, 255.0f));
+    });
+
+    // 2: Rock
+    makeTex(2, [](float u, float v, int, int, uint8_t& r, uint8_t& g, uint8_t& b) {
+        float n1 = TileableNoise(u, v, 6, 83);
+        float n2 = TileableNoise(u, v, 24, 97);
+        float crack = std::abs(TileableNoise(u, v, 16, 101) - 0.5f) * 2.0f;
+        float val = n1 * 0.45f + n2 * 0.35f + crack * 0.2f;
+        r = static_cast<uint8_t>(std::clamp(82.0f + val * 62.0f, 0.0f, 255.0f));
+        g = static_cast<uint8_t>(std::clamp(80.0f + val * 58.0f, 0.0f, 255.0f));
+        b = static_cast<uint8_t>(std::clamp(78.0f + val * 54.0f, 0.0f, 255.0f));
+    });
+
+    // 3: Road (asphalt / gravel)
+    makeTex(3, [](float u, float v, int, int, uint8_t& r, uint8_t& g, uint8_t& b) {
+        float grit = TileableNoise(u, v, 64, 131);
+        float patch = TileableNoise(u, v, 8, 149);
+        float val = grit * 0.65f + patch * 0.35f;
+        uint8_t base = static_cast<uint8_t>(std::clamp(44.0f + val * 30.0f, 0.0f, 255.0f));
+        r = base; g = base + 2; b = base + 5;
+    });
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void MapEditorRuntime::UploadSplatTextureLocked() {
+    int32_t targetSize = m_perf.lowRamSafeMode ? 256 : 512;
+    std::vector<uint8_t> rgba;
+    m_terrain.SampleWorldSplatRGBA(targetSize, targetSize, rgba);
+
+    if (!m_splatTex) {
+        glGenTextures(1, &m_splatTex);
+    }
+    glBindTexture(GL_TEXTURE_2D, m_splatTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (m_splatTexSize != targetSize) {
+        m_splatTexSize = targetSize;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, targetSize, targetSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    } else {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, targetSize, targetSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void MapEditorRuntime::OnGlSurfaceCreated() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    ReleaseGlResourcesLocked();
+
+    if (!InitGlShadersLocked()) {
+        LOGE("Failed to initialize GLES 3.0 shaders");
+        return;
+    }
+
+    CreateProceduralTerrainTexturesLocked();
+
+    // Create Sky Quad VBO
+    static const float kSkyQuad[12] = {
+        -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,
+        -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f
+    };
+    glGenBuffers(1, &m_skyVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, m_skyVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kSkyQuad), kSkyQuad, GL_STATIC_DRAW);
+
+    glGenBuffers(1, &m_dynamicSkinVbo);
+    glGenBuffers(1, &m_wireBoxVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    // Mark all terrain chunks dirty for rebuild on this new GL context
+    int32_t cpa = m_terrain.GetChunksPerAxis();
+    for (int32_t cz = 0; cz < cpa; ++cz) {
+        for (int32_t cx = 0; cx < cpa; ++cx) {
+            m_gpuChunks[{cx, cz}].dirty = true;
+        }
+    }
+    UploadSplatTextureLocked();
+
+    for (auto& [_, reg] : m_models) {
+        UploadModelTexturesAndMeshesLocked(reg);
+    }
+
+    m_glReady = true;
+    LOGI("MapEditor GLES3 surface initialized");
+}
+
+void MapEditorRuntime::OnGlSurfaceChanged(int32_t width, int32_t height) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_viewportWidth = std::max(1, width);
+    m_viewportHeight = std::max(1, height);
+    glViewport(0, 0, m_viewportWidth, m_viewportHeight);
+}
+
+void MapEditorRuntime::OnGlSurfaceDestroyed() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    ReleaseGlResourcesLocked();
+}
+
+void MapEditorRuntime::UploadModelTexturesAndMeshesLocked(RegisteredModel& reg) {
+    size_t meshCount = reg.model.meshes.size();
+    reg.gpuMeshes.resize(meshCount);
+    for (size_t i = 0; i < meshCount; ++i) {
+        const auto& src = reg.model.meshes[i];
+        auto& dst = reg.gpuMeshes[i];
+        if (dst.hasGpuBuffers || src.vertices.empty() || src.indices.empty()) continue;
+
+        // Interleave: pos(3) + norm(3) + uv(2) + color(4) = 12 floats
+        std::vector<float> packed(src.vertices.size() * 12);
+        for (size_t v = 0; v < src.vertices.size(); ++v) {
+            size_t o = v * 12;
+            packed[o + 0] = src.vertices[v].position[0];
+            packed[o + 1] = src.vertices[v].position[1];
+            packed[o + 2] = src.vertices[v].position[2];
+            packed[o + 3] = src.vertices[v].normal[0];
+            packed[o + 4] = src.vertices[v].normal[1];
+            packed[o + 5] = src.vertices[v].normal[2];
+            packed[o + 6] = src.vertices[v].uv[0];
+            packed[o + 7] = src.vertices[v].uv[1];
+            if (v < src.colors.size()) {
+                packed[o + 8]  = src.colors[v][0];
+                packed[o + 9]  = src.colors[v][1];
+                packed[o + 10] = src.colors[v][2];
+                packed[o + 11] = src.colors[v][3];
+            } else {
+                packed[o + 8] = packed[o + 9] = packed[o + 10] = packed[o + 11] = 1.0f;
+            }
+        }
+
+        glGenBuffers(1, &dst.vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, dst.vbo);
+        glBufferData(GL_ARRAY_BUFFER, packed.size() * sizeof(float), packed.data(), GL_STATIC_DRAW);
+
+        glGenBuffers(1, &dst.ibo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dst.ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, src.indices.size() * sizeof(uint32_t), src.indices.data(), GL_STATIC_DRAW);
+
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+        dst.vertexCount = static_cast<uint32_t>(src.vertices.size());
+        dst.indexCount = static_cast<uint32_t>(src.indices.size());
+        dst.hasGpuBuffers = true;
+    }
+
+    for (auto& dt : reg.decodedTextures) {
+        if (dt.needsUpload && dt.width > 0 && dt.height > 0 && !dt.rgba.empty()) {
+            if (!dt.glTexId) glGenTextures(1, &dt.glTexId);
+            glBindTexture(GL_TEXTURE_2D, dt.glTexId);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, dt.width, dt.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, dt.rgba.data());
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            dt.needsUpload = false;
+        }
+    }
+}
+
+void MapEditorRuntime::RebuildDirtyChunksLocked(const float camEye[3], int32_t maxRebuilds) {
+    std::vector<std::pair<int32_t, int32_t>> dirtyFromWorld;
+    m_terrain.ConsumeDirtyChunks(dirtyFromWorld);
+    for (const auto& k : dirtyFromWorld) {
+        m_gpuChunks[k].dirty = true;
+    }
+
+    float chunkSize = m_terrain.GetChunkSizeMeters();
+    int32_t cpa = m_terrain.GetChunksPerAxis();
+    int32_t built = 0;
+
+    std::vector<terrain::TerrainChunk::MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    for (int32_t cz = 0; cz < cpa; ++cz) {
+        for (int32_t cx = 0; cx < cpa; ++cx) {
+            float centerX = (static_cast<float>(cx) + 0.5f) * chunkSize;
+            float centerZ = (static_cast<float>(cz) + 0.5f) * chunkSize;
+            float dx = centerX - camEye[0];
+            float dz = centerZ - camEye[2];
+            float dist = std::sqrt(dx * dx + dz * dz);
+
+            int32_t desiredLod = 0;
+            if (m_perf.lowPolyPreview) {
+                desiredLod = m_perf.lowRamSafeMode ? 3 : 2;
+            } else {
+                if (dist > 1100.0f) desiredLod = 2;
+                else if (dist > 450.0f) desiredLod = 1;
+                else desiredLod = 0;
+            }
+
+            auto& gpu = m_gpuChunks[{cx, cz}];
+            if (!gpu.dirty && gpu.builtLod == desiredLod && gpu.vbo != 0) {
+                continue;
+            }
+            if (built >= maxRebuilds) {
+                continue; // Spread remaining LOD updates across frames to avoid stutter
+            }
+
+            auto chunk = m_terrain.GetChunk(cx, cz);
+            if (!chunk) continue;
+
+            chunk->GenerateLodMesh(desiredLod, 4.0f, verts, indices);
+            if (verts.empty() || indices.empty()) continue;
+
+            if (!gpu.vbo) glGenBuffers(1, &gpu.vbo);
+            if (!gpu.ibo) glGenBuffers(1, &gpu.ibo);
+
+            glBindBuffer(GL_ARRAY_BUFFER, gpu.vbo);
+            glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(terrain::TerrainChunk::MeshVertex), verts.data(), GL_DYNAMIC_DRAW);
+
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gpu.ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint32_t), indices.data(), GL_DYNAMIC_DRAW);
+
+            gpu.indexCount = static_cast<uint32_t>(indices.size());
+            gpu.builtLod = desiredLod;
+            gpu.dirty = false;
+            built++;
+        }
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void MapEditorRuntime::ComputeCameraVectorsLocked(float outEye[3],
+                                                  std::array<float, 16>& outView,
+                                                  std::array<float, 16>& outProj,
+                                                  std::array<float, 16>& outViewProj) const {
+    float yawRad = m_camYawDeg * kDegToRad;
+    float pitchRad = m_camPitchDeg * kDegToRad;
+    float cosP = std::cos(pitchRad);
+
+    outEye[0] = m_camTarget[0] + m_camDist * cosP * std::sin(yawRad);
+    outEye[1] = m_camTarget[1] + m_camDist * std::sin(pitchRad);
+    outEye[2] = m_camTarget[2] + m_camDist * cosP * std::cos(yawRad);
+
+    float minCamY = m_terrain.GetHeightAt(outEye[0], outEye[2]) + 4.0f;
+    if (outEye[1] < minCamY) outEye[1] = minCamY;
+
+    float up[3] = {0.0f, 1.0f, 0.0f};
+    outView = LookAtMat4(outEye, m_camTarget, up);
+    float aspect = static_cast<float>(m_viewportWidth) / static_cast<float>(std::max(1, m_viewportHeight));
+    outProj = PerspectiveMat4(55.0f, aspect, 1.5f, 6500.0f);
+    outViewProj = MulMat4(outProj, outView);
+}
+
+bool MapEditorRuntime::ScreenToWorldRayLocked(float normX, float normY,
+                                              float outOrigin[3], float outDir[3]) const {
+    float eye[3];
+    std::array<float, 16> view, proj, vp, invVP;
+    ComputeCameraVectorsLocked(eye, view, proj, vp);
+    if (!InvertMat4(vp, invVP)) return false;
+
+    float ndcX = normX * 2.0f - 1.0f;
+    float ndcY = 1.0f - normY * 2.0f;
+
+    auto unproject = [&](float zNdc, float pt[3]) {
+        float x = invVP[0] * ndcX + invVP[4] * ndcY + invVP[8]  * zNdc + invVP[12];
+        float y = invVP[1] * ndcX + invVP[5] * ndcY + invVP[9]  * zNdc + invVP[13];
+        float z = invVP[2] * ndcX + invVP[6] * ndcY + invVP[10] * zNdc + invVP[14];
+        float w = invVP[3] * ndcX + invVP[7] * ndcY + invVP[11] * zNdc + invVP[15];
+        if (std::abs(w) < 1e-6f) w = 1.0f;
+        pt[0] = x / w; pt[1] = y / w; pt[2] = z / w;
+    };
+
+    float nearPt[3], farPt[3];
+    unproject(-1.0f, nearPt);
+    unproject( 1.0f, farPt);
+
+    outOrigin[0] = eye[0]; outOrigin[1] = eye[1]; outOrigin[2] = eye[2];
+    outDir[0] = farPt[0] - nearPt[0];
+    outDir[1] = farPt[1] - nearPt[1];
+    outDir[2] = farPt[2] - nearPt[2];
+    float len = std::sqrt(outDir[0] * outDir[0] + outDir[1] * outDir[1] + outDir[2] * outDir[2]);
+    if (len < 1e-6f) return false;
+    outDir[0] /= len; outDir[1] /= len; outDir[2] /= len;
+    return true;
+}
+
+void MapEditorRuntime::OnGlDrawFrame(float deltaTime) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_glReady) return;
+
+    float dt = std::clamp(deltaTime, 0.001f, 0.1f);
+
+    // 1. Advance prop animations
+    for (auto& prop : m_props) {
+        if (prop.animPlaying) {
+            auto mIt = m_models.find(prop.assetId);
+            if (mIt != m_models.end() && !mIt->second.model.animations.empty()) {
+                int32_t animIdx = std::clamp(prop.activeAnimIndex, 0,
+                    static_cast<int32_t>(mIt->second.model.animations.size()) - 1);
+                float dur = mIt->second.model.animations[static_cast<size_t>(animIdx)].duration;
+                prop.animTime += dt;
+                if (dur > 1e-4f) {
+                    if (prop.animLoop) {
+                        prop.animTime = std::fmod(prop.animTime, dur);
+                    } else if (prop.animTime >= dur) {
+                        prop.animTime = dur;
+                        prop.animPlaying = false;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Sync dirty terrain & splat & any newly uploaded models
+    if (m_terrain.ConsumeSplatDirty()) {
+        UploadSplatTextureLocked();
+    }
+    for (auto& [_, reg] : m_models) {
+        UploadModelTexturesAndMeshesLocked(reg);
+    }
+
+    float eye[3];
+    std::array<float, 16> view, proj, viewProj;
+    ComputeCameraVectorsLocked(eye, view, proj, viewProj);
+
+    RebuildDirtyChunksLocked(eye, m_perf.lowRamSafeMode ? 12 : 24);
+
+    // 3. Clear & Draw Sky
+    glClearColor(0.68f, 0.80f, 0.90f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glUseProgram(m_skyProgram);
+    glBindBuffer(GL_ARRAY_BUFFER, m_skyVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    // 4. Draw Terrain Chunks
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
+
+    uint32_t drawCalls = 0;
+    uint32_t triCount = 0;
+    float sunDir[3] = {-0.45f, -0.78f, -0.43f};
+
+    glUseProgram(m_terrainProgram);
+    glUniformMatrix4fv(glGetUniformLocation(m_terrainProgram, "uViewProj"), 1, GL_FALSE, viewProj.data());
+    glUniform1f(glGetUniformLocation(m_terrainProgram, "uWorldSize"), m_terrain.GetWorldSizeMeters());
+    glUniform3fv(glGetUniformLocation(m_terrainProgram, "uSunDir"), 1, sunDir);
+    glUniform3fv(glGetUniformLocation(m_terrainProgram, "uCamPos"), 1, eye);
+    glUniform3fv(glGetUniformLocation(m_terrainProgram, "uBrushPos"), 1, m_brushPreviewPos);
+    glUniform1f(glGetUniformLocation(m_terrainProgram, "uBrushRadius"), m_brush.radiusMeters);
+
+    bool showBrush = m_brushPreviewVisible &&
+                     (m_toolMode == EditorToolMode::SCULPT || m_toolMode == EditorToolMode::PAINT);
+    glUniform1i(glGetUniformLocation(m_terrainProgram, "uBrushActive"), showBrush ? 1 : 0);
+
+    float bColor[3] = {0.2f, 0.95f, 0.45f};
+    if (m_toolMode == EditorToolMode::PAINT) {
+        bColor[0] = 0.95f; bColor[1] = 0.35f; bColor[2] = 0.90f;
+    } else if (m_brush.tool == terrain::SculptTool::LOWER) {
+        bColor[0] = 1.0f; bColor[1] = 0.45f; bColor[2] = 0.15f;
+    } else if (m_brush.tool == terrain::SculptTool::SMOOTH) {
+        bColor[0] = 0.2f; bColor[1] = 0.85f; bColor[2] = 1.0f;
+    } else if (m_brush.tool == terrain::SculptTool::FLATTEN) {
+        bColor[0] = 1.0f; bColor[1] = 0.88f; bColor[2] = 0.2f;
+    }
+    glUniform3fv(glGetUniformLocation(m_terrainProgram, "uBrushColor"), 1, bColor);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_splatTex);
+    glUniform1i(glGetUniformLocation(m_terrainProgram, "uSplatTex"), 0);
+    for (int i = 0; i < 4; ++i) {
+        glActiveTexture(GL_TEXTURE1 + i);
+        glBindTexture(GL_TEXTURE_2D, m_layerTextures[i]);
+    }
+    glUniform1i(glGetUniformLocation(m_terrainProgram, "uGrassTex"), 1);
+    glUniform1i(glGetUniformLocation(m_terrainProgram, "uSandTex"),  2);
+    glUniform1i(glGetUniformLocation(m_terrainProgram, "uRockTex"),  3);
+    glUniform1i(glGetUniformLocation(m_terrainProgram, "uRoadTex"),  4);
+
+    GLint uChunkOffsetLoc = glGetUniformLocation(m_terrainProgram, "uChunkOffset");
+    float chunkSize = m_terrain.GetChunkSizeMeters();
+    float maxDrawDist = m_perf.lowRamSafeMode ? 1750.0f : 3600.0f;
+    int32_t cpa = m_terrain.GetChunksPerAxis();
+
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glEnableVertexAttribArray(2);
+
+    for (int32_t cz = 0; cz < cpa; ++cz) {
+        for (int32_t cx = 0; cx < cpa; ++cx) {
+            auto it = m_gpuChunks.find({cx, cz});
+            if (it == m_gpuChunks.end() || it->second.vbo == 0 || it->second.indexCount == 0) continue;
+
+            float ccx = (static_cast<float>(cx) + 0.5f) * chunkSize;
+            float ccz = (static_cast<float>(cz) + 0.5f) * chunkSize;
+            float dx = ccx - eye[0];
+            float dz = ccz - eye[2];
+            if (std::sqrt(dx * dx + dz * dz) > maxDrawDist) continue;
+
+            glUniform2f(uChunkOffsetLoc, static_cast<float>(cx) * chunkSize, static_cast<float>(cz) * chunkSize);
+            glBindBuffer(GL_ARRAY_BUFFER, it->second.vbo);
+            constexpr GLsizei stride = sizeof(terrain::TerrainChunk::MeshVertex);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(12));
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(24));
+
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, it->second.ibo);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(it->second.indexCount), GL_UNSIGNED_INT, nullptr);
+            drawCalls++;
+            triCount += it->second.indexCount / 3;
+        }
+    }
+
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+    // 5. Draw Placed Props & Animations
+    glDisable(GL_CULL_FACE); // Two-sided rendering for foliage/custom GLTF meshes
+    glUseProgram(m_propProgram);
+    glUniform3fv(glGetUniformLocation(m_propProgram, "uSunDir"), 1, sunDir);
+    glUniform3fv(glGetUniformLocation(m_propProgram, "uCamPos"), 1, eye);
+    GLint uPropMvpLoc = glGetUniformLocation(m_propProgram, "uMVP");
+    GLint uPropModelLoc = glGetUniformLocation(m_propProgram, "uModel");
+    GLint uPropBaseColLoc = glGetUniformLocation(m_propProgram, "uBaseColor");
+    GLint uPropHasTexLoc = glGetUniformLocation(m_propProgram, "uHasTexture");
+    GLint uPropTexLoc = glGetUniformLocation(m_propProgram, "uAlbedoTex");
+    GLint uPropSelLoc = glGetUniformLocation(m_propProgram, "uSelected");
+
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glEnableVertexAttribArray(2);
+    glEnableVertexAttribArray(3);
+
+    std::vector<std::array<float, 16>> nodeWorldMats;
+    std::vector<std::array<float, 16>> skinMats;
+    std::vector<float> skinnedVerts;
+
+    for (const auto& prop : m_props) {
+        auto mIt = m_models.find(prop.assetId);
+        if (mIt == m_models.end()) continue;
+        const auto& reg = mIt->second;
+
+        float dx = prop.pos[0] - eye[0];
+        float dy = prop.pos[1] - eye[1];
+        float dz = prop.pos[2] - eye[2];
+        if (std::sqrt(dx * dx + dy * dy + dz * dz) > maxDrawDist) continue;
+
+        auto propMat = ComposeEulerTRS(prop.pos, prop.rot, prop.scale);
+        bool isSelected = (prop.id == m_selectedPropId);
+        glUniform1i(uPropSelLoc, isSelected ? 1 : 0);
+
+        bool hasAnims = !reg.model.animations.empty();
+        if (!reg.model.nodes.empty()) {
+            int32_t animIdx = hasAnims ? std::clamp(prop.activeAnimIndex, 0,
+                static_cast<int32_t>(reg.model.animations.size()) - 1) : -1;
+            reg.model.EvaluateNodeTransforms(animIdx, prop.animTime, nodeWorldMats);
+        } else {
+            nodeWorldMats.clear();
+        }
+
+        for (size_t mi = 0; mi < reg.model.meshes.size() && mi < reg.gpuMeshes.size(); ++mi) {
+            const auto& srcMesh = reg.model.meshes[mi];
+            const auto& gpuMesh = reg.gpuMeshes[mi];
+            if (!gpuMesh.hasGpuBuffers) continue;
+
+            std::array<float, 16> finalModel = propMat;
+            bool useCpuSkin = false;
+
+            if (srcMesh.skinIndex >= 0 && !srcMesh.joints.empty() && !srcMesh.weights.empty() && !nodeWorldMats.empty()) {
+                reg.model.ComputeSkinMatrices(srcMesh.skinIndex, nodeWorldMats, skinMats);
+                if (!skinMats.empty() && srcMesh.vertices.size() <= 60000) {
+                    useCpuSkin = true;
+                }
+            } else if (srcMesh.nodeIndex >= 0 && static_cast<size_t>(srcMesh.nodeIndex) < nodeWorldMats.size()) {
+                finalModel = MulMat4(propMat, nodeWorldMats[static_cast<size_t>(srcMesh.nodeIndex)]);
+            }
+
+            std::array<float, 16> mvp = MulMat4(viewProj, finalModel);
+            glUniformMatrix4fv(uPropMvpLoc, 1, GL_FALSE, mvp.data());
+            glUniformMatrix4fv(uPropModelLoc, 1, GL_FALSE, finalModel.data());
+            glUniform4fv(uPropBaseColLoc, 1, srcMesh.material.baseColor);
+
+            int32_t texIdx = srcMesh.material.baseColorTextureIndex;
+            if (texIdx >= 0 && static_cast<size_t>(texIdx) < reg.decodedTextures.size() &&
+                reg.decodedTextures[static_cast<size_t>(texIdx)].glTexId != 0) {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, reg.decodedTextures[static_cast<size_t>(texIdx)].glTexId);
+                glUniform1i(uPropTexLoc, 0);
+                glUniform1i(uPropHasTexLoc, 1);
+            } else {
+                glUniform1i(uPropHasTexLoc, 0);
+            }
+
+            if (useCpuSkin) {
+                size_t vc = srcMesh.vertices.size();
+                skinnedVerts.resize(vc * 12);
+                for (size_t v = 0; v < vc; ++v) {
+                    const auto& j = srcMesh.joints[v];
+                    const auto& w = srcMesh.weights[v];
+                    float px = srcMesh.vertices[v].position[0];
+                    float py = srcMesh.vertices[v].position[1];
+                    float pz = srcMesh.vertices[v].position[2];
+                    float nx = srcMesh.vertices[v].normal[0];
+                    float ny = srcMesh.vertices[v].normal[1];
+                    float nz = srcMesh.vertices[v].normal[2];
+
+                    float sp[3] = {0, 0, 0};
+                    float sn[3] = {0, 0, 0};
+                    float wSum = w[0] + w[1] + w[2] + w[3];
+                    if (wSum < 1e-4f) {
+                        sp[0] = px; sp[1] = py; sp[2] = pz;
+                        sn[0] = nx; sn[1] = ny; sn[2] = nz;
+                    } else {
+                        static const std::array<float, 16> kIdMat = IdentityMat4();
+                        for (int k = 0; k < 4; ++k) {
+                            float wk = w[k] / wSum;
+                            if (wk <= 1e-4f) continue;
+                            uint16_t ji = j[k];
+                            const auto& jm = (ji < skinMats.size()) ? skinMats[ji] : kIdMat;
+                            sp[0] += wk * (jm[0]*px + jm[4]*py + jm[8]*pz + jm[12]);
+                            sp[1] += wk * (jm[1]*px + jm[5]*py + jm[9]*pz + jm[13]);
+                            sp[2] += wk * (jm[2]*px + jm[6]*py + jm[10]*pz + jm[14]);
+                            sn[0] += wk * (jm[0]*nx + jm[4]*ny + jm[8]*nz);
+                            sn[1] += wk * (jm[1]*nx + jm[5]*ny + jm[9]*nz);
+                            sn[2] += wk * (jm[2]*nx + jm[6]*ny + jm[10]*nz);
+                        }
+                    }
+                    size_t o = v * 12;
+                    skinnedVerts[o + 0] = sp[0]; skinnedVerts[o + 1] = sp[1]; skinnedVerts[o + 2] = sp[2];
+                    skinnedVerts[o + 3] = sn[0]; skinnedVerts[o + 4] = sn[1]; skinnedVerts[o + 5] = sn[2];
+                    skinnedVerts[o + 6] = srcMesh.vertices[v].uv[0];
+                    skinnedVerts[o + 7] = srcMesh.vertices[v].uv[1];
+                    if (v < srcMesh.colors.size()) {
+                        skinnedVerts[o + 8]  = srcMesh.colors[v][0];
+                        skinnedVerts[o + 9]  = srcMesh.colors[v][1];
+                        skinnedVerts[o + 10] = srcMesh.colors[v][2];
+                        skinnedVerts[o + 11] = srcMesh.colors[v][3];
+                    } else {
+                        skinnedVerts[o + 8] = skinnedVerts[o + 9] = skinnedVerts[o + 10] = skinnedVerts[o + 11] = 1.0f;
+                    }
+                }
+                glBindBuffer(GL_ARRAY_BUFFER, m_dynamicSkinVbo);
+                glBufferData(GL_ARRAY_BUFFER, skinnedVerts.size() * sizeof(float), skinnedVerts.data(), GL_DYNAMIC_DRAW);
+            } else {
+                glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vbo);
+            }
+
+            constexpr GLsizei stride = 12 * sizeof(float);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(12));
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(24));
+            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(32));
+
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gpuMesh.ibo);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(gpuMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+            drawCalls++;
+            triCount += gpuMesh.indexCount / 3;
+        }
+    }
+
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);
+    glDisableVertexAttribArray(3);
+
+    // 6. Draw Selection Bounding Box around selected prop
+    if (m_selectedPropId != 0) {
+        for (const auto& prop : m_props) {
+            if (prop.id != m_selectedPropId) continue;
+            auto mIt = m_models.find(prop.assetId);
+            if (mIt == m_models.end()) break;
+
+            const float* mn = mIt->second.model.minBounds;
+            const float* mx = mIt->second.model.maxBounds;
+            float boxVerts[24 * 3] = {
+                mn[0],mn[1],mn[2], mx[0],mn[1],mn[2], mx[0],mn[1],mn[2], mx[0],mn[1],mx[2],
+                mx[0],mn[1],mx[2], mn[0],mn[1],mx[2], mn[0],mn[1],mx[2], mn[0],mn[1],mn[2],
+                mn[0],mx[1],mn[2], mx[0],mx[1],mn[2], mx[0],mx[1],mn[2], mx[0],mx[1],mx[2],
+                mx[0],mx[1],mx[2], mn[0],mx[1],mx[2], mn[0],mx[1],mx[2], mn[0],mx[1],mn[2],
+                mn[0],mn[1],mn[2], mn[0],mx[1],mn[2], mx[0],mn[1],mn[2], mx[0],mx[1],mn[2],
+                mx[0],mn[1],mx[2], mx[0],mx[1],mx[2], mn[0],mn[1],mx[2], mn[0],mx[1],mx[2]
+            };
+
+            auto propMat = ComposeEulerTRS(prop.pos, prop.rot, prop.scale);
+            auto mvp = MulMat4(viewProj, propMat);
+
+            glUseProgram(m_wireProgram);
+            glUniformMatrix4fv(glGetUniformLocation(m_wireProgram, "uMVP"), 1, GL_FALSE, mvp.data());
+            glUniform4f(glGetUniformLocation(m_wireProgram, "uColor"), 0.1f, 0.95f, 1.0f, 1.0f);
+
+            glBindBuffer(GL_ARRAY_BUFFER, m_wireBoxVbo);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(boxVerts), boxVerts, GL_DYNAMIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+            glLineWidth(3.0f);
+            glDrawArrays(GL_LINES, 0, 24);
+            glDisableVertexAttribArray(0);
+            drawCalls++;
+            break;
+        }
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+    // Smooth EMA stats
+    float curFps = 1.0f / dt;
+    m_stats.fps = m_stats.fps * 0.85f + curFps * 0.15f;
+    m_stats.frameMs = dt * 1000.0f;
+    m_stats.drawCalls = drawCalls;
+    m_stats.triangleCount = triCount;
+    m_stats.loadedChunks = static_cast<uint32_t>(m_terrain.GetLoadedChunkCount());
+    m_stats.propCount = static_cast<uint32_t>(m_props.size());
+}
+
+// ---------------------------------------------------------------------------
+// Mode, Brush, Perf, Terrain & Camera API
+// ---------------------------------------------------------------------------
+void MapEditorRuntime::SetToolMode(EditorToolMode mode) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_toolMode = mode;
+    if (mode != EditorToolMode::SCULPT && mode != EditorToolMode::PAINT) {
+        m_brushPreviewVisible = false;
+    }
+}
+
+EditorToolMode MapEditorRuntime::GetToolMode() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_toolMode;
+}
+
+void MapEditorRuntime::SetBrushSettings(int32_t sculptTool, float radiusMeters, float strength,
+                                        int32_t falloff, int32_t paintLayer) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_brush.tool = static_cast<terrain::SculptTool>(std::clamp(sculptTool, 0, 8));
+    m_brush.radiusMeters = std::clamp(radiusMeters, 1.0f, 250.0f);
+    m_brush.strength = std::clamp(strength, 0.05f, 1.0f);
+    m_brush.falloff = static_cast<terrain::FalloffType>(std::clamp(falloff, 0, 2));
+    m_brush.targetLayer = std::clamp(paintLayer, 0, 3);
+    m_brush.autoSampleTarget = true;
+}
+
+void MapEditorRuntime::SetPerfSettings(const MapPerfSettings& settings) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    bool ramChanged = (m_perf.lowRamSafeMode != settings.lowRamSafeMode);
+    m_perf = settings;
+    if (ramChanged && m_glReady) {
+        CreateProceduralTerrainTexturesLocked();
+        UploadSplatTextureLocked();
+    }
+}
+
+MapPerfSettings MapEditorRuntime::GetPerfSettings() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_perf;
+}
+
+MapStatsSnapshot MapEditorRuntime::GetStats() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_stats;
+}
+
+bool MapEditorRuntime::ImportHeightmapGrid(const float* normalized01, int32_t width, int32_t height,
+                                           float worldSizeMeters, float minHeight, float maxHeight) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    terrain::MapTerrainConfig cfg;
+    cfg.worldSizeMeters = std::max(64.0f, worldSizeMeters);
+    cfg.chunksPerAxis = 16;
+    cfg.chunkResolution = 65;
+    cfg.splatResolution = 64;
+    cfg.minHeight = minHeight;
+    cfg.maxHeight = std::max(maxHeight, minHeight + 1.0f);
+    m_terrain.ConfigureMap(cfg);
+
+    if (!m_terrain.ImportHeightmapGrid(normalized01, width, height, cfg.minHeight, cfg.maxHeight, true)) {
+        return false;
+    }
+
+    m_undoTimeline.clear();
+    m_redoTimeline.clear();
+    for (auto& p : m_props) {
+        float minY = 0.0f;
+        auto it = m_models.find(p.assetId);
+        if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+            minY = it->second.model.minBounds[1] * p.scale[1];
+        }
+        p.pos[1] = m_terrain.GetHeightAt(p.pos[0], p.pos[2]) - minY;
+    }
+    FocusCameraOnCenter();
+    return true;
+}
+
+void MapEditorRuntime::ResetSampleMap(float worldSizeMeters) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_terrain.GenerateSampleTerrain(worldSizeMeters);
+    m_undoTimeline.clear();
+    m_redoTimeline.clear();
+    for (auto& p : m_props) {
+        p.pos[1] = m_terrain.GetHeightAt(p.pos[0], p.pos[2]);
+    }
+    FocusCameraOnCenter();
+}
+
+float MapEditorRuntime::GetTerrainHeightAt(float worldX, float worldZ) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_terrain.GetHeightAt(worldX, worldZ);
+}
+
+float MapEditorRuntime::GetWorldSizeMeters() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_terrain.GetWorldSizeMeters();
+}
+
+void MapEditorRuntime::OrbitCamera(float deltaYawDeg, float deltaPitchDeg) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_camYawDeg += deltaYawDeg;
+    m_camPitchDeg = std::clamp(m_camPitchDeg + deltaPitchDeg, 6.0f, 84.0f);
+}
+
+void MapEditorRuntime::PanCamera(float deltaNormX, float deltaNormY) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    float yawRad = m_camYawDeg * kDegToRad;
+    float rightX = std::cos(yawRad);
+    float rightZ = -std::sin(yawRad);
+    float fwdX = -std::sin(yawRad);
+    float fwdZ = -std::cos(yawRad);
+
+    float panScale = m_camDist * 1.15f;
+    m_camTarget[0] -= (rightX * deltaNormX - fwdX * deltaNormY) * panScale;
+    m_camTarget[2] -= (rightZ * deltaNormX - fwdZ * deltaNormY) * panScale;
+
+    float ws = m_terrain.GetWorldSizeMeters();
+    m_camTarget[0] = std::clamp(m_camTarget[0], 0.0f, ws);
+    m_camTarget[2] = std::clamp(m_camTarget[2], 0.0f, ws);
+    m_camTarget[1] = m_terrain.GetHeightAt(m_camTarget[0], m_camTarget[2]);
+}
+
+void MapEditorRuntime::ZoomCamera(float scaleFactor) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (scaleFactor > 0.01f) {
+        m_camDist = std::clamp(m_camDist / scaleFactor, 12.0f, 2400.0f);
+    }
+}
+
+void MapEditorRuntime::FocusCameraOnCenter() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    float ws = m_terrain.GetWorldSizeMeters();
+    m_camTarget[0] = ws * 0.5f;
+    m_camTarget[2] = ws * 0.5f;
+    m_camTarget[1] = m_terrain.GetHeightAt(m_camTarget[0], m_camTarget[2]);
+    m_camYawDeg = 42.0f;
+    m_camPitchDeg = 35.0f;
+    m_camDist = 140.0f;
+}
+
+void MapEditorRuntime::GetCameraState(float outParams[6]) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    outParams[0] = m_camTarget[0];
+    outParams[1] = m_camTarget[1];
+    outParams[2] = m_camTarget[2];
+    outParams[3] = m_camYawDeg;
+    outParams[4] = m_camPitchDeg;
+    outParams[5] = m_camDist;
+}
+
+void MapEditorRuntime::SetCameraState(const float params[6]) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_camTarget[0] = params[0];
+    m_camTarget[1] = params[1];
+    m_camTarget[2] = params[2];
+    m_camYawDeg = params[3];
+    m_camPitchDeg = std::clamp(params[4], 6.0f, 84.0f);
+    m_camDist = std::clamp(params[5], 12.0f, 2400.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Touch Dispatch
+// ---------------------------------------------------------------------------
+void MapEditorRuntime::OnTouchDown(float normX, float normY) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_isSculptDragging = false;
+    m_isPropTransformDragging = false;
+
+    if ((m_toolMode == EditorToolMode::SCULPT || m_toolMode == EditorToolMode::PAINT) && m_perf.cameraLockDuringPaint) {
+        float ro[3], rd[3], hx, hy, hz;
+        if (ScreenToWorldRayLocked(normX, normY, ro, rd) &&
+            m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 5000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            m_brushPreviewPos[0] = hx; m_brushPreviewPos[1] = hy; m_brushPreviewPos[2] = hz;
+            m_terrain.BeginStroke();
+            m_terrain.ApplyBrush(hx, hz, m_brush, 0.016f);
+            m_isSculptDragging = true;
+        }
+    } else if (m_toolMode == EditorToolMode::PROPS_MOVE ||
+               m_toolMode == EditorToolMode::PROPS_ROTATE ||
+               m_toolMode == EditorToolMode::PROPS_SCALE) {
+        if (m_selectedPropId != 0) {
+            m_dragStartProps = m_props;
+            m_dragStartSelectedId = m_selectedPropId;
+            m_isPropTransformDragging = true;
+        }
+    }
+}
+
+void MapEditorRuntime::OnTouchMove(float normX, float normY, float deltaNormX, float deltaNormY, float deltaTime) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+
+    if ((m_toolMode == EditorToolMode::SCULPT || m_toolMode == EditorToolMode::PAINT) && m_perf.cameraLockDuringPaint) {
+        float ro[3], rd[3], hx, hy, hz;
+        if (ScreenToWorldRayLocked(normX, normY, ro, rd) &&
+            m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 5000.0f, hx, hy, hz)) {
+            m_brushPreviewVisible = true;
+            m_brushPreviewPos[0] = hx; m_brushPreviewPos[1] = hy; m_brushPreviewPos[2] = hz;
+            if (!m_isSculptDragging) {
+                m_terrain.BeginStroke();
+                m_isSculptDragging = true;
+            }
+            m_terrain.ApplyBrush(hx, hz, m_brush, std::clamp(deltaTime, 0.008f, 0.05f));
+        }
+        return;
+    }
+
+    if (m_isPropTransformDragging && m_selectedPropId != 0) {
+        for (auto& prop : m_props) {
+            if (prop.id != m_selectedPropId) continue;
+            if (m_toolMode == EditorToolMode::PROPS_MOVE) {
+                float ro[3], rd[3], hx, hy, hz;
+                if (ScreenToWorldRayLocked(normX, normY, ro, rd) &&
+                    m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 5000.0f, hx, hy, hz)) {
+                    float minY = 0.0f;
+                    auto it = m_models.find(prop.assetId);
+                    if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+                        minY = it->second.model.minBounds[1] * prop.scale[1];
+                    }
+                    prop.pos[0] = hx;
+                    prop.pos[1] = hy - minY;
+                    prop.pos[2] = hz;
+                }
+            } else if (m_toolMode == EditorToolMode::PROPS_ROTATE) {
+                prop.rot[1] = std::fmod(prop.rot[1] + deltaNormX * 360.0f + 360.0f, 360.0f);
+            } else if (m_toolMode == EditorToolMode::PROPS_SCALE) {
+                float factor = std::clamp(1.0f - deltaNormY * 2.5f, 0.5f, 1.5f);
+                for (int i = 0; i < 3; ++i) {
+                    prop.scale[i] = std::clamp(prop.scale[i] * factor, 0.1f, 20.0f);
+                }
+            }
+            break;
+        }
+        return;
+    }
+
+    // Default: Orbit camera
+    OrbitCamera(-deltaNormX * 220.0f, deltaNormY * 140.0f);
+}
+
+void MapEditorRuntime::OnTouchUp() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_isSculptDragging) {
+        if (m_terrain.EndStroke() != nullptr) {
+            PushTerrainUndoRecordLocked();
+        }
+        m_isSculptDragging = false;
+    }
+    if (m_isPropTransformDragging) {
+        RecordPropUndoLocked(std::move(m_dragStartProps), m_dragStartSelectedId);
+        m_isPropTransformDragging = false;
+    }
+}
+
+void MapEditorRuntime::OnTouchTap(float normX, float normY) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    float ro[3], rd[3];
+    if (!ScreenToWorldRayLocked(normX, normY, ro, rd)) return;
+
+    if (m_toolMode == EditorToolMode::PROPS_PLACE) {
+        float hx, hy, hz;
+        if (m_terrain.RaycastHeightfield(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], 5000.0f, hx, hy, hz)) {
+            PlacePropAt(m_activePlacementAsset, hx, hz);
+        }
+        return;
+    }
+
+    if (m_toolMode == EditorToolMode::PROPS_SELECT ||
+        m_toolMode == EditorToolMode::PROPS_MOVE ||
+        m_toolMode == EditorToolMode::PROPS_ROTATE ||
+        m_toolMode == EditorToolMode::PROPS_SCALE ||
+        m_toolMode == EditorToolMode::CAMERA) {
+        uint32_t bestId = 0;
+        float bestDist = 1e9f;
+        for (const auto& prop : m_props) {
+            float rad = 2.0f;
+            float centerYOffset = 1.0f;
+            auto it = m_models.find(prop.assetId);
+            if (it != m_models.end()) {
+                float maxS = std::max({prop.scale[0], prop.scale[1], prop.scale[2]});
+                rad = std::max(1.5f, it->second.model.boundingRadius * maxS * 1.15f);
+                centerYOffset = 0.5f * (it->second.model.minBounds[1] + it->second.model.maxBounds[1]) * prop.scale[1];
+            }
+            float center[3] = {prop.pos[0], prop.pos[1] + centerYOffset, prop.pos[2]};
+            float t = 0.0f;
+            if (RayIntersectsSphere(ro, rd, center, rad, t) && t < bestDist) {
+                bestDist = t;
+                bestId = prop.id;
+            }
+        }
+        if (bestId != 0) {
+            m_selectedPropId = bestId;
+        } else if (m_toolMode == EditorToolMode::PROPS_SELECT) {
+            m_selectedPropId = 0;
+        }
+    }
+}
+
+void MapEditorRuntime::PushTerrainUndoRecordLocked() {
+    UnifiedUndoRecord rec;
+    rec.kind = ActionKind::TERRAIN_STROKE;
+    m_undoTimeline.push_back(std::move(rec));
+    m_redoTimeline.clear();
+    if (m_undoTimeline.size() > 30) {
+        m_undoTimeline.erase(m_undoTimeline.begin());
+    }
+}
+
+void MapEditorRuntime::RecordPropUndoLocked(std::vector<PropInstance> beforeProps, uint32_t beforeSel) {
+    UnifiedUndoRecord rec;
+    rec.kind = ActionKind::PROP_SNAPSHOT;
+    rec.propEntry.beforeProps = std::move(beforeProps);
+    rec.propEntry.beforeSelectedId = beforeSel;
+    rec.propEntry.afterProps = m_props;
+    rec.propEntry.afterSelectedId = m_selectedPropId;
+    m_undoTimeline.push_back(std::move(rec));
+    m_redoTimeline.clear();
+    if (m_undoTimeline.size() > 30) {
+        m_undoTimeline.erase(m_undoTimeline.begin());
+    }
+}
+
+bool MapEditorRuntime::Undo() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_undoTimeline.empty()) return false;
+    auto rec = std::move(m_undoTimeline.back());
+    m_undoTimeline.pop_back();
+
+    if (rec.kind == ActionKind::TERRAIN_STROKE) {
+        if (!m_terrain.Undo()) return false;
+    } else {
+        m_props = rec.propEntry.beforeProps;
+        m_selectedPropId = rec.propEntry.beforeSelectedId;
+    }
+    m_redoTimeline.push_back(std::move(rec));
+    return true;
+}
+
+bool MapEditorRuntime::Redo() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_redoTimeline.empty()) return false;
+    auto rec = std::move(m_redoTimeline.back());
+    m_redoTimeline.pop_back();
+
+    if (rec.kind == ActionKind::TERRAIN_STROKE) {
+        if (!m_terrain.Redo()) return false;
+    } else {
+        m_props = rec.propEntry.afterProps;
+        m_selectedPropId = rec.propEntry.afterSelectedId;
+    }
+    m_undoTimeline.push_back(std::move(rec));
+    return true;
+}
+
+bool MapEditorRuntime::CanUndo() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return !m_undoTimeline.empty();
+}
+
+bool MapEditorRuntime::CanRedo() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return !m_redoTimeline.empty();
+}
+
+// ---------------------------------------------------------------------------
+// Asset & Prop Management
+// ---------------------------------------------------------------------------
+bool MapEditorRuntime::RegisterPresetAssets() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    struct Preset { const char* id; const char* title; };
+    const Preset presets[] = {
+        {"house", "House"},
+        {"tree", "Pine Tree"},
+        {"grass", "Grass Tuft"},
+        {"rock", "Boulder"},
+        {"character", "Character (Anim)"}
+    };
+    for (const auto& p : presets) {
+        if (m_models.find(p.id) != m_models.end()) continue;
+        RegisteredModel reg;
+        reg.assetId = p.id;
+        reg.displayName = p.title;
+        reg.model = render::GltfImporter::CreatePresetProp(p.id);
+        m_models[p.id] = std::move(reg);
+    }
+    return true;
+}
+
+bool MapEditorRuntime::RegisterGltfModel(const std::string& assetId, const std::string& displayName,
+                                           const uint8_t* data, size_t size, bool isGlb,
+                                           std::string& outError) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!data || size == 0 || assetId.empty()) {
+        outError = "Empty model data";
+        return false;
+    }
+    render::GltfModel parsed = isGlb
+        ? render::GltfImporter::LoadFromGlbMemory(data, size)
+        : render::GltfImporter::LoadFromGltfJson(std::string(reinterpret_cast<const char*>(data), size));
+
+    if (!parsed.valid || parsed.meshes.empty()) {
+        outError = parsed.errorMessage.empty() ? "Failed to parse glTF/GLB geometry" : parsed.errorMessage;
+        return false;
+    }
+
+    auto existing = m_models.find(assetId);
+    if (existing != m_models.end() && m_glReady) {
+        for (auto& gm : existing->second.gpuMeshes) {
+            if (gm.vbo) glDeleteBuffers(1, &gm.vbo);
+            if (gm.ibo) glDeleteBuffers(1, &gm.ibo);
+        }
+        for (auto& dt : existing->second.decodedTextures) {
+            if (dt.glTexId) glDeleteTextures(1, &dt.glTexId);
+        }
+    }
+
+    RegisteredModel reg;
+    reg.assetId = assetId;
+    reg.displayName = displayName;
+    reg.decodedTextures.resize(parsed.textures.size());
+    reg.model = std::move(parsed);
+    m_models[assetId] = std::move(reg);
+    m_activePlacementAsset = assetId;
+    return true;
+}
+
+int32_t MapEditorRuntime::GetModelTextureCount(const std::string& assetId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end()) return 0;
+    return static_cast<int32_t>(it->second.model.textures.size());
+}
+
+bool MapEditorRuntime::GetModelTextureEncoded(const std::string& assetId, int32_t texIdx, std::vector<uint8_t>& outBytes) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end() || texIdx < 0 || static_cast<size_t>(texIdx) >= it->second.model.textures.size()) {
+        return false;
+    }
+    outBytes = it->second.model.textures[static_cast<size_t>(texIdx)].encodedBytes;
+    return !outBytes.empty();
+}
+
+bool MapEditorRuntime::SetModelTextureRgba(const std::string& assetId, int32_t texIdx,
+                                           int32_t width, int32_t height, const uint8_t* rgba, size_t byteLen) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end() || texIdx < 0 || static_cast<size_t>(texIdx) >= it->second.decodedTextures.size()) {
+        return false;
+    }
+    if (!rgba || width <= 0 || height <= 0 || byteLen != static_cast<size_t>(width) * height * 4) {
+        return false;
+    }
+    auto& dt = it->second.decodedTextures[static_cast<size_t>(texIdx)];
+    dt.width = width;
+    dt.height = height;
+    dt.rgba.assign(rgba, rgba + byteLen);
+    dt.needsUpload = true;
+    return true;
+}
+
+int32_t MapEditorRuntime::GetModelAnimationCount(const std::string& assetId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end()) return 0;
+    return static_cast<int32_t>(it->second.model.animations.size());
+}
+
+std::string MapEditorRuntime::GetModelAnimationName(const std::string& assetId, int32_t animIdx) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end() || animIdx < 0 || static_cast<size_t>(animIdx) >= it->second.model.animations.size()) {
+        return "";
+    }
+    return it->second.model.animations[static_cast<size_t>(animIdx)].name;
+}
+
+float MapEditorRuntime::GetModelAnimationDuration(const std::string& assetId, int32_t animIdx) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end() || animIdx < 0 || static_cast<size_t>(animIdx) >= it->second.model.animations.size()) {
+        return 1.0f;
+    }
+    return it->second.model.animations[static_cast<size_t>(animIdx)].duration;
+}
+
+void MapEditorRuntime::SetActivePlacementAsset(const std::string& assetId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_models.find(assetId) != m_models.end()) {
+        m_activePlacementAsset = assetId;
+    }
+}
+
+uint32_t MapEditorRuntime::PlacePropAt(const std::string& assetId, float x, float z) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_models.find(assetId);
+    if (it == m_models.end()) return 0;
+
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+
+    PropInstance inst;
+    inst.id = m_nextPropId++;
+    inst.assetId = assetId;
+    inst.name = it->second.displayName + "_" + std::to_string(inst.id);
+
+    float defaultScale = (assetId == "grass" || assetId == "tree" || assetId == "house" || assetId == "rock" || assetId == "character") ? 2.0f : 1.0f;
+    // Auto-normalize huge or tiny imported glTF models to reasonable map scale
+    if (assetId.rfind("custom_", 0) == 0 && it->second.model.boundingRadius > 0.01f) {
+        if (it->second.model.boundingRadius > 60.0f) {
+            defaultScale = 12.0f / it->second.model.boundingRadius;
+        } else if (it->second.model.boundingRadius < 0.3f) {
+            defaultScale = 3.0f / it->second.model.boundingRadius;
+        }
+    }
+
+    float minY = it->second.model.minBounds[1];
+    float groundY = m_terrain.GetHeightAt(x, z);
+    inst.pos[0] = x;
+    inst.pos[1] = groundY - (minY < 0.0f ? minY * defaultScale : 0.0f);
+    inst.pos[2] = z;
+    inst.scale[0] = inst.scale[1] = inst.scale[2] = defaultScale;
+    inst.activeAnimIndex = 0;
+    inst.animPlaying = !it->second.model.animations.empty();
+
+    m_props.push_back(inst);
+    m_selectedPropId = inst.id;
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel);
+    return inst.id;
+}
+
+bool MapEditorRuntime::SelectProp(uint32_t propId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (propId == 0) {
+        m_selectedPropId = 0;
+        return true;
+    }
+    for (const auto& p : m_props) {
+        if (p.id == propId) {
+            m_selectedPropId = propId;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t MapEditorRuntime::GetSelectedPropId() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_selectedPropId;
+}
+
+bool MapEditorRuntime::UpdateSelectedPropTransform(float px, float py, float pz,
+                                                   float rx, float ry, float rz,
+                                                   float sx, float sy, float sz) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (auto& p : m_props) {
+        if (p.id == m_selectedPropId) {
+            p.pos[0] = px; p.pos[1] = py; p.pos[2] = pz;
+            p.rot[0] = rx; p.rot[1] = ry; p.rot[2] = rz;
+            p.scale[0] = std::max(0.05f, sx);
+            p.scale[1] = std::max(0.05f, sy);
+            p.scale[2] = std::max(0.05f, sz);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MapEditorRuntime::SnapSelectedPropToTerrain() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (auto& p : m_props) {
+        if (p.id == m_selectedPropId) {
+            auto beforeProps = m_props;
+            uint32_t beforeSel = m_selectedPropId;
+            float minY = 0.0f;
+            auto it = m_models.find(p.assetId);
+            if (it != m_models.end() && it->second.model.minBounds[1] < 0.0f) {
+                minY = it->second.model.minBounds[1] * p.scale[1];
+            }
+            p.pos[1] = m_terrain.GetHeightAt(p.pos[0], p.pos[2]) - minY;
+            RecordPropUndoLocked(std::move(beforeProps), beforeSel);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MapEditorRuntime::DeleteSelectedProp() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_selectedPropId == 0) return false;
+    auto beforeProps = m_props;
+    uint32_t beforeSel = m_selectedPropId;
+
+    auto it = std::remove_if(m_props.begin(), m_props.end(), [&](const PropInstance& p) {
+        return p.id == m_selectedPropId;
+    });
+    if (it == m_props.end()) return false;
+    m_props.erase(it, m_props.end());
+    m_selectedPropId = m_props.empty() ? 0 : m_props.back().id;
+    RecordPropUndoLocked(std::move(beforeProps), beforeSel);
+    return true;
+}
+
+bool MapEditorRuntime::SetSelectedPropAnimation(int32_t animIndex, bool playing, bool loop, float timeSec) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (auto& p : m_props) {
+        if (p.id == m_selectedPropId) {
+            p.activeAnimIndex = std::max(0, animIndex);
+            p.animPlaying = playing;
+            p.animLoop = loop;
+            if (timeSec >= 0.0f) {
+                p.animTime = timeSec;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<PropInstance> MapEditorRuntime::GetAllProps() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_props;
+}
+
+bool MapEditorRuntime::GetPropById(uint32_t propId, PropInstance& outProp) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (const auto& p : m_props) {
+        if (p.id == propId) {
+            outProp = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+void MapEditorRuntime::ClearAllProps() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_props.clear();
+    m_selectedPropId = 0;
+}
+
+void MapEditorRuntime::RestorePropsFromList(const std::vector<PropInstance>& props) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_props = props;
+    uint32_t maxId = 0;
+    for (const auto& p : m_props) maxId = std::max(maxId, p.id);
+    m_nextPropId = maxId + 1;
+    m_selectedPropId = m_props.empty() ? 0 : m_props.front().id;
+}
+
+bool MapEditorRuntime::ExportCompactTerrainState(int32_t gridRes, int32_t splatRes,
+                                                 std::vector<uint16_t>& outHeights,
+                                                 std::vector<uint8_t>& outSplats,
+                                                 float& outWorldSize, float& outMinH, float& outMaxH) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    outWorldSize = m_terrain.GetWorldSizeMeters();
+    outMinH = m_terrain.GetMapConfig().minHeight;
+    outMaxH = m_terrain.GetMapConfig().maxHeight;
+    return m_terrain.ExportCompactState(gridRes, splatRes, outHeights, outSplats);
+}
+
+bool MapEditorRuntime::ImportCompactTerrainState(int32_t gridRes, int32_t splatRes,
+                                                 const uint16_t* heights, size_t heightCount,
+                                                 const uint8_t* splats, size_t splatBytes,
+                                                 float worldSize, float minH, float maxH) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    bool ok = m_terrain.ImportCompactState(gridRes, splatRes, heights, heightCount, splats, splatBytes, worldSize, minH, maxH);
+    if (ok) {
+        m_undoTimeline.clear();
+        m_redoTimeline.clear();
+    }
+    return ok;
+}
+
+bool MapEditorRuntime::ExportTerrainObj(const std::string& path, int32_t lodStep, bool includeVertexColors) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_terrain.ExportTerrainObj(path, lodStep, includeVertexColors);
+}
+
+bool MapEditorRuntime::ExportTerrainGlb(const std::string& path, int32_t lodStep, bool includeVertexColors) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_terrain.ExportTerrainGlb(path, lodStep, includeVertexColors);
+}
+
+} // namespace qivforge::mapeditor

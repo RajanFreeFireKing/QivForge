@@ -8,3 +8,5 @@
 .cxx
 *.apk
 *.aab
+build_cpp/
+dist/

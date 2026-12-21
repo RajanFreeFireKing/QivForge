@@ -75,8 +75,8 @@ object NativeBridge {
         return ErrorCode.fromCode(code)
     }
 
-    fun getFps(): Float = if (isLoaded) nativeGetFps() else 60.0f
-    fun getFrameMs(): Float = if (isLoaded) nativeGetFrameMs() else 16.6f
+    fun getFps(): Float = if (isLoaded) nativeGetFps() else 0.0f
+    fun getFrameMs(): Float = if (isLoaded) nativeGetFrameMs() else 0.0f
     fun getDrawCalls(): Int = if (isLoaded) nativeGetDrawCalls() else 1
     fun getTriangles(): Int = if (isLoaded) nativeGetTriangles() else 12
 
@@ -216,6 +216,184 @@ object NativeBridge {
         }
     }
 
+    // =========================================================================
+    // Map Editor Mode & OpenGL ES 3.0 Renderer Bridge
+    // =========================================================================
+    data class MapStats(
+        val fps: Float = 60.0f,
+        val frameMs: Float = 16.6f,
+        val drawCalls: Int = 0,
+        val triangles: Int = 0,
+        val loadedChunks: Int = 256,
+        val propCount: Int = 0
+    )
+
+    fun mapInitDefault() { if (isLoaded) nativeMapInitDefault() }
+    fun mapOnGlSurfaceCreated() { if (isLoaded) nativeMapOnGlSurfaceCreated() }
+    fun mapOnGlSurfaceChanged(width: Int, height: Int) { if (isLoaded) nativeMapOnGlSurfaceChanged(width, height) }
+    fun mapOnGlSurfaceDestroyed() { if (isLoaded) nativeMapOnGlSurfaceDestroyed() }
+    fun mapOnGlDrawFrame(deltaTime: Float) { if (isLoaded) nativeMapOnGlDrawFrame(deltaTime) }
+
+    fun mapGetStats(): MapStats {
+        if (!isLoaded) return MapStats()
+        val f = FloatArray(2)
+        val i = IntArray(4)
+        nativeMapGetStats(f, i)
+        return MapStats(
+            fps = f[0],
+            frameMs = f[1],
+            drawCalls = i[0],
+            triangles = i[1],
+            loadedChunks = i[2],
+            propCount = i[3]
+        )
+    }
+
+    fun mapSetToolMode(mode: Int) { if (isLoaded) nativeMapSetToolMode(mode) }
+
+    fun mapSetBrush(sculptTool: Int, radiusMeters: Float, strength: Float, falloff: Int, paintLayer: Int) {
+        if (isLoaded) nativeMapSetBrush(sculptTool, radiusMeters, strength, falloff, paintLayer)
+    }
+
+    fun mapSetPerfSettings(lowPoly: Boolean, lowRam: Boolean, cameraLock: Boolean, targetFps: Int) {
+        if (isLoaded) nativeMapSetPerfSettings(lowPoly, lowRam, cameraLock, targetFps)
+    }
+
+    fun mapImportHeightmap(
+        normalizedHeights: FloatArray,
+        width: Int,
+        height: Int,
+        worldSizeMeters: Float,
+        minHeight: Float,
+        maxHeight: Float
+    ): Boolean {
+        if (!isLoaded) return true
+        return nativeMapImportHeightmap(normalizedHeights, width, height, worldSizeMeters, minHeight, maxHeight)
+    }
+
+    fun mapResetSample(worldSizeMeters: Float = 2450.0f) {
+        if (isLoaded) nativeMapResetSample(worldSizeMeters)
+    }
+
+    fun mapOrbitCamera(dYawDeg: Float, dPitchDeg: Float) { if (isLoaded) nativeMapOrbitCamera(dYawDeg, dPitchDeg) }
+    fun mapPanCamera(dNormX: Float, dNormY: Float) { if (isLoaded) nativeMapPanCamera(dNormX, dNormY) }
+    fun mapZoomCamera(scaleFactor: Float) { if (isLoaded) nativeMapZoomCamera(scaleFactor) }
+    fun mapFocusCenter() { if (isLoaded) nativeMapFocusCenter() }
+
+    fun mapGetCamera(): FloatArray {
+        val cam = FloatArray(6)
+        if (isLoaded) nativeMapGetCamera(cam)
+        return cam
+    }
+
+    fun mapSetCamera(cam: FloatArray) {
+        if (isLoaded && cam.size >= 6) nativeMapSetCamera(cam)
+    }
+
+    fun mapTouchDown(normX: Float, normY: Float) { if (isLoaded) nativeMapTouchDown(normX, normY) }
+    fun mapTouchMove(normX: Float, normY: Float, dNormX: Float, dNormY: Float, dt: Float) {
+        if (isLoaded) nativeMapTouchMove(normX, normY, dNormX, dNormY, dt)
+    }
+    fun mapTouchUp() { if (isLoaded) nativeMapTouchUp() }
+    fun mapTouchTap(normX: Float, normY: Float) { if (isLoaded) nativeMapTouchTap(normX, normY) }
+
+    fun mapUndo(): Boolean = if (isLoaded) nativeMapUndo() else false
+    fun mapRedo(): Boolean = if (isLoaded) nativeMapRedo() else false
+    fun mapCanUndo(): Boolean = if (isLoaded) nativeMapCanUndo() else false
+    fun mapCanRedo(): Boolean = if (isLoaded) nativeMapCanRedo() else false
+
+    fun mapRegisterGltfModel(assetId: String, displayName: String, bytes: ByteArray, isGlb: Boolean): String {
+        if (!isLoaded) return "OK"
+        return nativeMapRegisterGltfModel(assetId, displayName, bytes, isGlb)
+    }
+
+    fun mapGetModelTextureCount(assetId: String): Int =
+        if (isLoaded) nativeMapGetModelTextureCount(assetId) else 0
+
+    fun mapGetModelTextureEncoded(assetId: String, texIdx: Int): ByteArray? =
+        if (isLoaded) nativeMapGetModelTextureEncoded(assetId, texIdx) else null
+
+    fun mapSetModelTextureRgba(assetId: String, texIdx: Int, width: Int, height: Int, rgba: ByteArray): Boolean =
+        if (isLoaded) nativeMapSetModelTextureRgba(assetId, texIdx, width, height, rgba) else true
+
+    fun mapGetModelAnimCount(assetId: String): Int =
+        if (isLoaded) nativeMapGetModelAnimCount(assetId) else 0
+
+    fun mapGetModelAnimName(assetId: String, animIdx: Int): String =
+        if (isLoaded) nativeMapGetModelAnimName(assetId, animIdx) else ""
+
+    fun mapGetModelAnimDuration(assetId: String, animIdx: Int): Float =
+        if (isLoaded) nativeMapGetModelAnimDuration(assetId, animIdx) else 1.0f
+
+    fun mapSetActivePlacementAsset(assetId: String) {
+        if (isLoaded) nativeMapSetActivePlacementAsset(assetId)
+    }
+
+    fun mapPlacePropAt(assetId: String, x: Float, z: Float): Int =
+        if (isLoaded) nativeMapPlacePropAt(assetId, x, z) else 0
+
+    fun mapSelectProp(propId: Int): Boolean =
+        if (isLoaded) nativeMapSelectProp(propId) else false
+
+    fun mapGetSelectedPropId(): Int =
+        if (isLoaded) nativeMapGetSelectedPropId() else 0
+
+    fun mapUpdateSelectedPropTransform(
+        px: Float, py: Float, pz: Float,
+        rx: Float, ry: Float, rz: Float,
+        sx: Float, sy: Float, sz: Float
+    ): Boolean = if (isLoaded) nativeMapUpdateSelectedPropTransform(px, py, pz, rx, ry, rz, sx, sy, sz) else false
+
+    fun mapSnapSelectedPropToTerrain(): Boolean =
+        if (isLoaded) nativeMapSnapSelectedPropToTerrain() else false
+
+    fun mapDeleteSelectedProp(): Boolean =
+        if (isLoaded) nativeMapDeleteSelectedProp() else false
+
+    fun mapSetSelectedPropAnim(animIdx: Int, playing: Boolean, loop: Boolean, timeSec: Float = -1.0f): Boolean =
+        if (isLoaded) nativeMapSetSelectedPropAnim(animIdx, playing, loop, timeSec) else false
+
+    fun mapGetPropsJson(): String =
+        if (isLoaded) nativeMapGetPropsJson() else "[]"
+
+    fun mapClearProps() { if (isLoaded) nativeMapClearProps() }
+
+    fun mapAddRestoredProp(
+        id: Int, assetId: String, name: String,
+        px: Float, py: Float, pz: Float,
+        rx: Float, ry: Float, rz: Float,
+        sx: Float, sy: Float, sz: Float,
+        animIdx: Int, animPlaying: Boolean, animLoop: Boolean, animTime: Float
+    ) {
+        if (isLoaded) {
+            nativeMapAddRestoredProp(id, assetId, name, px, py, pz, rx, ry, rz, sx, sy, sz, animIdx, animPlaying, animLoop, animTime)
+        }
+    }
+
+    fun mapExportCompactTerrain(
+        gridRes: Int,
+        splatRes: Int,
+        outHeights: ShortArray,
+        outSplats: ByteArray,
+        outMeta: FloatArray
+    ): Boolean = if (isLoaded) nativeMapExportCompactTerrain(gridRes, splatRes, outHeights, outSplats, outMeta) else false
+
+    fun mapImportCompactTerrain(
+        gridRes: Int,
+        splatRes: Int,
+        heights: ShortArray,
+        splats: ByteArray,
+        worldSize: Float,
+        minH: Float,
+        maxH: Float
+    ): Boolean = if (isLoaded) nativeMapImportCompactTerrain(gridRes, splatRes, heights, splats, worldSize, minH, maxH) else false
+
+    fun mapExportObj(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean =
+        if (isLoaded) nativeMapExportObj(path, lodStep, includeVertexColors) else false
+
+    fun mapExportGlb(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean =
+        if (isLoaded) nativeMapExportGlb(path, lodStep, includeVertexColors) else false
+
     // External native signatures
     private external fun nativeInit(appName: String, targetFps: Int, useVulkan: Boolean): Int
     private external fun nativeShutdown(): Int
@@ -255,4 +433,70 @@ object NativeBridge {
     private external fun nativeHotReloadScript(actorId: Int, newSource: String): Boolean
     private external fun nativeGetScriptFieldValue(actorId: Int, fieldName: String): Double
     private external fun nativeSetScriptFieldValue(actorId: Int, fieldName: String, value: Double)
+
+    private external fun nativeMapInitDefault()
+    private external fun nativeMapOnGlSurfaceCreated()
+    private external fun nativeMapOnGlSurfaceChanged(width: Int, height: Int)
+    private external fun nativeMapOnGlSurfaceDestroyed()
+    private external fun nativeMapOnGlDrawFrame(deltaTime: Float)
+    private external fun nativeMapGetStats(outFloats: FloatArray, outInts: IntArray)
+    private external fun nativeMapSetToolMode(mode: Int)
+    private external fun nativeMapSetBrush(sculptTool: Int, radiusMeters: Float, strength: Float, falloff: Int, paintLayer: Int)
+    private external fun nativeMapSetPerfSettings(lowPoly: Boolean, lowRam: Boolean, cameraLock: Boolean, targetFps: Int)
+    private external fun nativeMapImportHeightmap(
+        normalizedHeights: FloatArray, width: Int, height: Int,
+        worldSizeMeters: Float, minHeight: Float, maxHeight: Float
+    ): Boolean
+    private external fun nativeMapResetSample(worldSizeMeters: Float)
+    private external fun nativeMapOrbitCamera(dYawDeg: Float, dPitchDeg: Float)
+    private external fun nativeMapPanCamera(dNormX: Float, dNormY: Float)
+    private external fun nativeMapZoomCamera(scaleFactor: Float)
+    private external fun nativeMapFocusCenter()
+    private external fun nativeMapGetCamera(outCam: FloatArray)
+    private external fun nativeMapSetCamera(camParams: FloatArray)
+    private external fun nativeMapTouchDown(normX: Float, normY: Float)
+    private external fun nativeMapTouchMove(normX: Float, normY: Float, dNormX: Float, dNormY: Float, dt: Float)
+    private external fun nativeMapTouchUp()
+    private external fun nativeMapTouchTap(normX: Float, normY: Float)
+    private external fun nativeMapUndo(): Boolean
+    private external fun nativeMapRedo(): Boolean
+    private external fun nativeMapCanUndo(): Boolean
+    private external fun nativeMapCanRedo(): Boolean
+    private external fun nativeMapRegisterGltfModel(assetId: String, displayName: String, bytes: ByteArray, isGlb: Boolean): String
+    private external fun nativeMapGetModelTextureCount(assetId: String): Int
+    private external fun nativeMapGetModelTextureEncoded(assetId: String, texIdx: Int): ByteArray?
+    private external fun nativeMapSetModelTextureRgba(assetId: String, texIdx: Int, width: Int, height: Int, rgbaBytes: ByteArray): Boolean
+    private external fun nativeMapGetModelAnimCount(assetId: String): Int
+    private external fun nativeMapGetModelAnimName(assetId: String, animIdx: Int): String
+    private external fun nativeMapGetModelAnimDuration(assetId: String, animIdx: Int): Float
+    private external fun nativeMapSetActivePlacementAsset(assetId: String)
+    private external fun nativeMapPlacePropAt(assetId: String, x: Float, z: Float): Int
+    private external fun nativeMapSelectProp(propId: Int): Boolean
+    private external fun nativeMapGetSelectedPropId(): Int
+    private external fun nativeMapUpdateSelectedPropTransform(
+        px: Float, py: Float, pz: Float,
+        rx: Float, ry: Float, rz: Float,
+        sx: Float, sy: Float, sz: Float
+    ): Boolean
+    private external fun nativeMapSnapSelectedPropToTerrain(): Boolean
+    private external fun nativeMapDeleteSelectedProp(): Boolean
+    private external fun nativeMapSetSelectedPropAnim(animIdx: Int, playing: Boolean, loop: Boolean, timeSec: Float): Boolean
+    private external fun nativeMapGetPropsJson(): String
+    private external fun nativeMapClearProps()
+    private external fun nativeMapAddRestoredProp(
+        id: Int, assetId: String, name: String,
+        px: Float, py: Float, pz: Float,
+        rx: Float, ry: Float, rz: Float,
+        sx: Float, sy: Float, sz: Float,
+        animIdx: Int, animPlaying: Boolean, animLoop: Boolean, animTime: Float
+    )
+    private external fun nativeMapExportCompactTerrain(
+        gridRes: Int, splatRes: Int, outHeights: ShortArray, outSplats: ByteArray, outMeta: FloatArray
+    ): Boolean
+    private external fun nativeMapImportCompactTerrain(
+        gridRes: Int, splatRes: Int, heights: ShortArray, splats: ByteArray,
+        worldSize: Float, minH: Float, maxH: Float
+    ): Boolean
+    private external fun nativeMapExportObj(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean
+    private external fun nativeMapExportGlb(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean
 }

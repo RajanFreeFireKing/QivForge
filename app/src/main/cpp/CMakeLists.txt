@@ -11,14 +11,19 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../engine ${CMAKE_CURRENT_
 # Main shared library for Android app
 add_library(qivengine SHARED
     bridge/jni_bridge.cpp
+    map_editor_runtime.cpp
 )
 
 target_include_directories(qivengine PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../engine/core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../engine/terrain/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../engine/render/include
 )
 
 target_link_libraries(qivengine PRIVATE
     qivengine_core
+    GLESv3
     android
     log
 )

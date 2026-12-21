@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -32,7 +33,8 @@ enum class HubFilter {
 fun ProjectHubScreen(
     onOpenProject: (ProjectMetadata) -> Unit,
     onOpenTheme: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenMapEditor: () -> Unit = {}
 ) {
     val theme = LocalQivTheme.current
     val context = LocalContext.current
@@ -71,6 +73,20 @@ fun ProjectHubScreen(
                     )
                 },
                 actions = {
+                    // Dedicated Map Editor Mode launcher
+                    FilledTonalButton(
+                        onClick = onOpenMapEditor,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Map,
+                            contentDescription = "Map Editor Mode",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Map Editor", fontSize = 12.sp)
+                    }
                     // Theme customizer button
                     IconButton(onClick = onOpenTheme) {
                         Icon(
