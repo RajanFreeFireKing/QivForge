@@ -535,13 +535,31 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetBrush(
 JNIEXPORT void JNICALL
 Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetPerfSettings(
     JNIEnv*, jobject, jboolean lowPoly, jboolean lowRam,
-    jboolean cameraLock, jint targetFps) {
+    jboolean cameraLock, jint targetFps, jfloat drawDistMeters) {
     qivforge::mapeditor::MapPerfSettings perf;
     perf.lowPolyPreview = (lowPoly == JNI_TRUE);
     perf.lowRamSafeMode = (lowRam == JNI_TRUE);
     perf.cameraLockDuringPaint = (cameraLock == JNI_TRUE);
     perf.targetFps = targetFps;
+    perf.drawDistanceMeters = drawDistMeters;
     qivforge::mapeditor::MapEditorRuntime::Instance().SetPerfSettings(perf);
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetVisualSettings(
+    JNIEnv*, jobject, jboolean wireframe, jboolean collisionHeatmap,
+    jboolean gridSnap, jfloat gridSnapMeters, jfloat maxSlopeDeg,
+    jfloat sunElevDeg, jfloat sunAzimDeg, jfloat fogDensity) {
+    qivforge::mapeditor::MapVisualSettings vs;
+    vs.wireframe = (wireframe == JNI_TRUE);
+    vs.collisionHeatmap = (collisionHeatmap == JNI_TRUE);
+    vs.gridSnapEnabled = (gridSnap == JNI_TRUE);
+    vs.gridSnapMeters = gridSnapMeters;
+    vs.maxWalkableSlopeDeg = maxSlopeDeg;
+    vs.sunElevationDeg = sunElevDeg;
+    vs.sunAzimuthDeg = sunAzimDeg;
+    vs.fogDensity = fogDensity;
+    qivforge::mapeditor::MapEditorRuntime::Instance().SetVisualSettings(vs);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -587,6 +605,22 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapZoomCamera(
 JNIEXPORT void JNICALL
 Java_io_qivora_qivforge_engine_NativeBridge_nativeMapFocusCenter(JNIEnv*, jobject) {
     qivforge::mapeditor::MapEditorRuntime::Instance().FocusCameraOnCenter();
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapFocusIslandOverview(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().FocusCameraOnIslandOverview();
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapFocusSelected(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().FocusCameraOnSelected();
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDoubleTapFocus(
+    JNIEnv*, jobject, jfloat normX, jfloat normY) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().DoubleTapFocus(normX, normY);
 }
 
 JNIEXPORT void JNICALL
@@ -780,6 +814,41 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetSelectedPropAnim(
         animIdx, playing == JNI_TRUE, loop == JNI_TRUE, timeSec) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetPropVisible(
+    JNIEnv*, jobject, jint propId, jboolean visible) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().SetPropVisible(
+        static_cast<uint32_t>(propId), visible == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapSetPropLocked(
+    JNIEnv*, jobject, jint propId, jboolean locked) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().SetPropLocked(
+        static_cast<uint32_t>(propId), locked == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapRenameProp(
+    JNIEnv* env, jobject, jint propId, jstring newName) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().RenameProp(
+        static_cast<uint32_t>(propId), JStringToStd(env, newName)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDuplicateProp(
+    JNIEnv*, jobject, jint propId) {
+    return static_cast<jint>(qivforge::mapeditor::MapEditorRuntime::Instance().DuplicateProp(
+        static_cast<uint32_t>(propId)));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapDeletePropById(
+    JNIEnv*, jobject, jint propId) {
+    return qivforge::mapeditor::MapEditorRuntime::Instance().DeletePropById(
+        static_cast<uint32_t>(propId)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL
 Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetPropsJson(JNIEnv* env, jobject) {
     auto props = qivforge::mapeditor::MapEditorRuntime::Instance().GetAllProps();
@@ -789,8 +858,12 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetPropsJson(JNIEnv* env, j
         const auto& p = props[i];
         if (i > 0) ss << ",";
         ss << "{\"id\":" << p.id
+           << ",\"parentId\":" << p.parentId
            << ",\"assetId\":\"" << EscapeJsonStr(p.assetId) << "\""
            << ",\"name\":\"" << EscapeJsonStr(p.name) << "\""
+           << ",\"category\":\"" << EscapeJsonStr(p.category) << "\""
+           << ",\"visible\":" << (p.visible ? "true" : "false")
+           << ",\"locked\":" << (p.locked ? "true" : "false")
            << ",\"pos\":[" << p.pos[0] << "," << p.pos[1] << "," << p.pos[2] << "]"
            << ",\"rot\":[" << p.rot[0] << "," << p.rot[1] << "," << p.rot[2] << "]"
            << ",\"scale\":[" << p.scale[0] << "," << p.scale[1] << "," << p.scale[2] << "]"
@@ -811,15 +884,21 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapClearProps(JNIEnv*, jobject
 
 JNIEXPORT void JNICALL
 Java_io_qivora_qivforge_engine_NativeBridge_nativeMapAddRestoredProp(
-    JNIEnv* env, jobject, jint id, jstring assetId, jstring name,
+    JNIEnv* env, jobject, jint id, jint parentId, jstring assetId, jstring name, jstring category,
+    jboolean visible, jboolean locked,
     jfloat px, jfloat py, jfloat pz,
     jfloat rx, jfloat ry, jfloat rz,
     jfloat sx, jfloat sy, jfloat sz,
     jint animIdx, jboolean animPlaying, jboolean animLoop, jfloat animTime) {
     qivforge::mapeditor::PropInstance p;
     p.id = static_cast<uint32_t>(std::max(1, id));
+    p.parentId = static_cast<uint32_t>(std::max(0, parentId));
     p.assetId = JStringToStd(env, assetId);
     p.name = JStringToStd(env, name);
+    std::string cat = JStringToStd(env, category);
+    p.category = cat.empty() ? "Props" : cat;
+    p.visible = (visible == JNI_TRUE);
+    p.locked = (locked == JNI_TRUE);
     p.pos[0] = px; p.pos[1] = py; p.pos[2] = pz;
     p.rot[0] = rx; p.rot[1] = ry; p.rot[2] = rz;
     p.scale[0] = sx; p.scale[1] = sy; p.scale[2] = sz;
@@ -894,6 +973,20 @@ Java_io_qivora_qivforge_engine_NativeBridge_nativeMapExportGlb(
     JNIEnv* env, jobject, jstring path, jint lodStep, jboolean includeVertexColors) {
     return qivforge::mapeditor::MapEditorRuntime::Instance().ExportTerrainGlb(
         JStringToStd(env, path), lodStep, includeVertexColors == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapClearRuler(JNIEnv*, jobject) {
+    qivforge::mapeditor::MapEditorRuntime::Instance().ClearRulerPoints();
+}
+
+JNIEXPORT void JNICALL
+Java_io_qivora_qivforge_engine_NativeBridge_nativeMapGetRulerState(
+    JNIEnv* env, jobject, jfloatArray outData) {
+    if (!outData || env->GetArrayLength(outData) < 11) return;
+    float buf[11];
+    qivforge::mapeditor::MapEditorRuntime::Instance().GetRulerState(buf);
+    env->SetFloatArrayRegion(outData, 0, 11, buf);
 }
 
 } // extern "C"

@@ -255,8 +255,32 @@ object NativeBridge {
         if (isLoaded) nativeMapSetBrush(sculptTool, radiusMeters, strength, falloff, paintLayer)
     }
 
-    fun mapSetPerfSettings(lowPoly: Boolean, lowRam: Boolean, cameraLock: Boolean, targetFps: Int) {
-        if (isLoaded) nativeMapSetPerfSettings(lowPoly, lowRam, cameraLock, targetFps)
+    fun mapSetPerfSettings(
+        lowPoly: Boolean,
+        lowRam: Boolean,
+        cameraLock: Boolean,
+        targetFps: Int,
+        drawDistMeters: Float = 3600.0f
+    ) {
+        if (isLoaded) nativeMapSetPerfSettings(lowPoly, lowRam, cameraLock, targetFps, drawDistMeters)
+    }
+
+    fun mapSetVisualSettings(
+        wireframe: Boolean,
+        collisionHeatmap: Boolean,
+        gridSnap: Boolean,
+        gridSnapMeters: Float = 2.0f,
+        maxSlopeDeg: Float = 42.0f,
+        sunElevDeg: Float = 48.0f,
+        sunAzimDeg: Float = 45.0f,
+        fogDensity: Float = 1.0f
+    ) {
+        if (isLoaded) {
+            nativeMapSetVisualSettings(
+                wireframe, collisionHeatmap, gridSnap, gridSnapMeters,
+                maxSlopeDeg, sunElevDeg, sunAzimDeg, fogDensity
+            )
+        }
     }
 
     fun mapImportHeightmap(
@@ -279,6 +303,9 @@ object NativeBridge {
     fun mapPanCamera(dNormX: Float, dNormY: Float) { if (isLoaded) nativeMapPanCamera(dNormX, dNormY) }
     fun mapZoomCamera(scaleFactor: Float) { if (isLoaded) nativeMapZoomCamera(scaleFactor) }
     fun mapFocusCenter() { if (isLoaded) nativeMapFocusCenter() }
+    fun mapFocusIslandOverview() { if (isLoaded) nativeMapFocusIslandOverview() }
+    fun mapFocusSelected() { if (isLoaded) nativeMapFocusSelected() }
+    fun mapDoubleTapFocus(normX: Float, normY: Float) { if (isLoaded) nativeMapDoubleTapFocus(normX, normY) }
 
     fun mapGetCamera(): FloatArray {
         val cam = FloatArray(6)
@@ -338,6 +365,21 @@ object NativeBridge {
     fun mapGetSelectedPropId(): Int =
         if (isLoaded) nativeMapGetSelectedPropId() else 0
 
+    fun mapSetPropVisible(propId: Int, visible: Boolean): Boolean =
+        if (isLoaded) nativeMapSetPropVisible(propId, visible) else false
+
+    fun mapSetPropLocked(propId: Int, locked: Boolean): Boolean =
+        if (isLoaded) nativeMapSetPropLocked(propId, locked) else false
+
+    fun mapRenameProp(propId: Int, newName: String): Boolean =
+        if (isLoaded) nativeMapRenameProp(propId, newName) else false
+
+    fun mapDuplicateProp(propId: Int): Int =
+        if (isLoaded) nativeMapDuplicateProp(propId) else 0
+
+    fun mapDeletePropById(propId: Int): Boolean =
+        if (isLoaded) nativeMapDeletePropById(propId) else false
+
     fun mapUpdateSelectedPropTransform(
         px: Float, py: Float, pz: Float,
         rx: Float, ry: Float, rz: Float,
@@ -359,14 +401,18 @@ object NativeBridge {
     fun mapClearProps() { if (isLoaded) nativeMapClearProps() }
 
     fun mapAddRestoredProp(
-        id: Int, assetId: String, name: String,
+        id: Int, parentId: Int = 0, assetId: String, name: String, category: String = "Props",
+        visible: Boolean = true, locked: Boolean = false,
         px: Float, py: Float, pz: Float,
         rx: Float, ry: Float, rz: Float,
         sx: Float, sy: Float, sz: Float,
         animIdx: Int, animPlaying: Boolean, animLoop: Boolean, animTime: Float
     ) {
         if (isLoaded) {
-            nativeMapAddRestoredProp(id, assetId, name, px, py, pz, rx, ry, rz, sx, sy, sz, animIdx, animPlaying, animLoop, animTime)
+            nativeMapAddRestoredProp(
+                id, parentId, assetId, name, category, visible, locked,
+                px, py, pz, rx, ry, rz, sx, sy, sz, animIdx, animPlaying, animLoop, animTime
+            )
         }
     }
 
@@ -393,6 +439,17 @@ object NativeBridge {
 
     fun mapExportGlb(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean =
         if (isLoaded) nativeMapExportGlb(path, lodStep, includeVertexColors) else false
+
+    fun mapClearRuler() { if (isLoaded) nativeMapClearRuler() }
+
+    /**
+     * Returns [hasA, ax, ay, az, hasB, bx, by, bz, midNormX, midNormY, midVisible].
+     */
+    fun mapGetRulerState(): FloatArray {
+        val out = FloatArray(11)
+        if (isLoaded) nativeMapGetRulerState(out)
+        return out
+    }
 
     // External native signatures
     private external fun nativeInit(appName: String, targetFps: Int, useVulkan: Boolean): Int
@@ -442,7 +499,11 @@ object NativeBridge {
     private external fun nativeMapGetStats(outFloats: FloatArray, outInts: IntArray)
     private external fun nativeMapSetToolMode(mode: Int)
     private external fun nativeMapSetBrush(sculptTool: Int, radiusMeters: Float, strength: Float, falloff: Int, paintLayer: Int)
-    private external fun nativeMapSetPerfSettings(lowPoly: Boolean, lowRam: Boolean, cameraLock: Boolean, targetFps: Int)
+    private external fun nativeMapSetPerfSettings(lowPoly: Boolean, lowRam: Boolean, cameraLock: Boolean, targetFps: Int, drawDistMeters: Float)
+    private external fun nativeMapSetVisualSettings(
+        wireframe: Boolean, collisionHeatmap: Boolean, gridSnap: Boolean,
+        gridSnapMeters: Float, maxSlopeDeg: Float, sunElevDeg: Float, sunAzimDeg: Float, fogDensity: Float
+    )
     private external fun nativeMapImportHeightmap(
         normalizedHeights: FloatArray, width: Int, height: Int,
         worldSizeMeters: Float, minHeight: Float, maxHeight: Float
@@ -452,6 +513,9 @@ object NativeBridge {
     private external fun nativeMapPanCamera(dNormX: Float, dNormY: Float)
     private external fun nativeMapZoomCamera(scaleFactor: Float)
     private external fun nativeMapFocusCenter()
+    private external fun nativeMapFocusIslandOverview()
+    private external fun nativeMapFocusSelected()
+    private external fun nativeMapDoubleTapFocus(normX: Float, normY: Float)
     private external fun nativeMapGetCamera(outCam: FloatArray)
     private external fun nativeMapSetCamera(camParams: FloatArray)
     private external fun nativeMapTouchDown(normX: Float, normY: Float)
@@ -473,6 +537,11 @@ object NativeBridge {
     private external fun nativeMapPlacePropAt(assetId: String, x: Float, z: Float): Int
     private external fun nativeMapSelectProp(propId: Int): Boolean
     private external fun nativeMapGetSelectedPropId(): Int
+    private external fun nativeMapSetPropVisible(propId: Int, visible: Boolean): Boolean
+    private external fun nativeMapSetPropLocked(propId: Int, locked: Boolean): Boolean
+    private external fun nativeMapRenameProp(propId: Int, newName: String): Boolean
+    private external fun nativeMapDuplicateProp(propId: Int): Int
+    private external fun nativeMapDeletePropById(propId: Int): Boolean
     private external fun nativeMapUpdateSelectedPropTransform(
         px: Float, py: Float, pz: Float,
         rx: Float, ry: Float, rz: Float,
@@ -484,7 +553,8 @@ object NativeBridge {
     private external fun nativeMapGetPropsJson(): String
     private external fun nativeMapClearProps()
     private external fun nativeMapAddRestoredProp(
-        id: Int, assetId: String, name: String,
+        id: Int, parentId: Int, assetId: String, name: String, category: String,
+        visible: Boolean, locked: Boolean,
         px: Float, py: Float, pz: Float,
         rx: Float, ry: Float, rz: Float,
         sx: Float, sy: Float, sz: Float,
@@ -499,4 +569,6 @@ object NativeBridge {
     ): Boolean
     private external fun nativeMapExportObj(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean
     private external fun nativeMapExportGlb(path: String, lodStep: Int, includeVertexColors: Boolean): Boolean
+    private external fun nativeMapClearRuler()
+    private external fun nativeMapGetRulerState(outData: FloatArray)
 }

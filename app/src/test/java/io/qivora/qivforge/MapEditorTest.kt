@@ -3,6 +3,8 @@ package io.qivora.qivforge
 import io.qivora.qivforge.engine.NativeBridge
 import io.qivora.qivforge.mapeditor.CustomModelEntry
 import io.qivora.qivforge.mapeditor.MapLayoutSerializer
+import io.qivora.qivforge.mapeditor.MapToolMode
+import io.qivora.qivforge.mapeditor.parseRulerState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,16 +38,41 @@ class MapEditorTest {
 
     @Test
     fun testParsePropsJsonValidAndCorrupt() {
-        val validJson = """[{"id":5,"assetId":"tree","name":"Pine_5","pos":[10.5,2.0,20.5],"rot":[0,90,0],"scale":[2,2,2],"animIndex":0,"animPlaying":false,"animLoop":true,"animTime":0.5}]"""
+        val validJson = """[{"id":5,"parentId":2,"assetId":"tree","name":"Pine_5","category":"Trees","visible":false,"locked":true,"pos":[10.5,2.0,20.5],"rot":[0,90,0],"scale":[2,2,2],"animIndex":0,"animPlaying":false,"animLoop":true,"animTime":0.5}]"""
         val parsed = MapLayoutSerializer.parsePropsJson(validJson)
         assertEquals(1, parsed.size)
         assertEquals(5, parsed[0].id)
+        assertEquals(2, parsed[0].parentId)
         assertEquals("tree", parsed[0].assetId)
+        assertEquals("Trees", parsed[0].category)
+        assertFalse(parsed[0].visible)
+        assertTrue(parsed[0].locked)
         assertEquals(90.0f, parsed[0].rotY, 0.01f)
         assertFalse(parsed[0].animPlaying)
 
         val corrupt = MapLayoutSerializer.parsePropsJson("{ bad json }")
         assertTrue(corrupt.isEmpty())
+    }
+
+    @Test
+    fun testPhase1RulerDistanceAndHostBridge() {
+        val r = parseRulerState(
+            floatArrayOf(1f, 0f, 0f, 0f, 1f, 30f, 40f, 0f, 0.5f, 0.5f, 1f)
+        )
+        assertTrue(r.hasA && r.hasB && r.midVisible)
+        assertEquals(50.0f, r.distance3dMeters(), 0.01f)
+        assertEquals(30.0f, r.distanceHorizMeters(), 0.01f)
+        assertEquals(12, MapToolMode.RULER.nativeId)
+
+        if (!NativeBridge.isNativeLoaded()) {
+            NativeBridge.mapSetVisualSettings(wireframe = true, collisionHeatmap = true, gridSnap = true)
+            NativeBridge.mapFocusIslandOverview()
+            NativeBridge.mapFocusSelected()
+            NativeBridge.mapDoubleTapFocus(0.5f, 0.5f)
+            assertFalse(NativeBridge.mapSetPropVisible(1, false))
+            assertFalse(NativeBridge.mapSetPropLocked(1, true))
+            assertEquals(11, NativeBridge.mapGetRulerState().size)
+        }
     }
 
     @Test

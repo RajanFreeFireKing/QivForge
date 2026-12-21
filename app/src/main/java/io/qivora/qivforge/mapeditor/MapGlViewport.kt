@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -27,6 +28,7 @@ import kotlin.math.hypot
 @Composable
 fun MapGlViewport(
     lowRamSafeMode: Boolean,
+    doubleTapFocusEnabled: Boolean = true,
     onInteractionFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -34,6 +36,7 @@ fun MapGlViewport(
     var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize(1280, 720)) }
     val currentLowRam by rememberUpdatedState(lowRamSafeMode)
+    val currentDoubleTapEnabled by rememberUpdatedState(doubleTapFocusEnabled)
     val currentOnFinish by rememberUpdatedState(onInteractionFinished)
 
     DisposableEffect(lifecycleOwner, glViewRef) {
@@ -58,6 +61,8 @@ fun MapGlViewport(
             .onSizeChanged { viewportSize = it }
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
+                var lastTapMs = 0L
+                var lastTapPos = Offset.Zero
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downPos = down.position
@@ -74,14 +79,30 @@ fun MapGlViewport(
                             if (!usedMultiTouch) {
                                 if (singleDragStarted) {
                                     NativeBridge.mapTouchUp()
+                                    lastTapMs = 0L
                                     currentOnFinish()
                                 } else {
                                     val w = viewportSize.width.coerceAtLeast(1).toFloat()
                                     val h = viewportSize.height.coerceAtLeast(1).toFloat()
-                                    NativeBridge.mapTouchTap(
-                                        (downPos.x / w).coerceIn(0f, 1f),
-                                        (downPos.y / h).coerceIn(0f, 1f)
+                                    val nx = (downPos.x / w).coerceIn(0f, 1f)
+                                    val ny = (downPos.y / h).coerceIn(0f, 1f)
+                                    val nowMs = System.currentTimeMillis()
+                                    val distSinceLastTap = hypot(
+                                        downPos.x - lastTapPos.x,
+                                        downPos.y - lastTapPos.y
                                     )
+                                    if (currentDoubleTapEnabled &&
+                                        lastTapMs > 0L &&
+                                        (nowMs - lastTapMs) in 1L..320L &&
+                                        distSinceLastTap <= touchSlop * 3.5f
+                                    ) {
+                                        lastTapMs = 0L
+                                        NativeBridge.mapDoubleTapFocus(nx, ny)
+                                    } else {
+                                        lastTapMs = nowMs
+                                        lastTapPos = downPos
+                                        NativeBridge.mapTouchTap(nx, ny)
+                                    }
                                     currentOnFinish()
                                 }
                             }

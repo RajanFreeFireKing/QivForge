@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -25,16 +26,27 @@ enum class EditorToolMode : int32_t {
     PROPS_SELECT = 4,
     PROPS_MOVE = 5,
     PROPS_ROTATE = 6,
-    PROPS_SCALE = 7
+    PROPS_SCALE = 7,
+    STAMP = 8,
+    ROAD_SPLINE = 9,
+    SCATTER = 10,
+    MARKER_PIN = 11,
+    RULER = 12,
+    WALK_PLAY = 13
 };
 
 struct PropInstance {
     uint32_t id = 0;
+    uint32_t parentId = 0;
     std::string assetId;
     std::string name;
+    std::string category = "Props"; // Houses, Trees, Props, Markers
+    bool visible = true;
+    bool locked = false;
     float pos[3] = {0.0f, 0.0f, 0.0f};
     float rot[3] = {0.0f, 0.0f, 0.0f};
     float scale[3] = {1.0f, 1.0f, 1.0f};
+    float tintColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     int32_t activeAnimIndex = 0;
     bool animPlaying = true;
     bool animLoop = true;
@@ -46,6 +58,18 @@ struct MapPerfSettings {
     bool lowRamSafeMode = false;
     bool cameraLockDuringPaint = true;
     int32_t targetFps = 60;
+    float drawDistanceMeters = 3600.0f;
+};
+
+struct MapVisualSettings {
+    bool wireframe = false;
+    bool collisionHeatmap = false;
+    bool gridSnapEnabled = false;
+    float gridSnapMeters = 2.0f;
+    float maxWalkableSlopeDeg = 42.0f;
+    float sunElevationDeg = 48.0f;
+    float sunAzimuthDeg = 45.0f;
+    float fogDensity = 1.0f;
 };
 
 struct MapStatsSnapshot {
@@ -63,19 +87,21 @@ public:
 
     void InitializeDefaultMap();
 
-    // OpenGL ES 3.0 Lifecycle (called on GLSurfaceView GLThread)
+    // OpenGL ES 3.0 Lifecycle (GLSurfaceView GLThread)
     void OnGlSurfaceCreated();
     void OnGlSurfaceChanged(int32_t width, int32_t height);
     void OnGlSurfaceDestroyed();
     void OnGlDrawFrame(float deltaTime);
 
-    // Performance & Mode Configuration
+    // Tool & Visual Configuration
     void SetToolMode(EditorToolMode mode);
     [[nodiscard]] EditorToolMode GetToolMode() const;
 
     void SetBrushSettings(int32_t sculptTool, float radiusMeters, float strength, int32_t falloff, int32_t paintLayer);
     void SetPerfSettings(const MapPerfSettings& settings);
     [[nodiscard]] MapPerfSettings GetPerfSettings() const;
+    void SetVisualSettings(const MapVisualSettings& settings);
+    [[nodiscard]] MapVisualSettings GetVisualSettings() const;
     [[nodiscard]] MapStatsSnapshot GetStats() const;
 
     // Heightmap Import & Terrain Operations
@@ -85,11 +111,14 @@ public:
     [[nodiscard]] float GetTerrainHeightAt(float worldX, float worldZ);
     [[nodiscard]] float GetWorldSizeMeters();
 
-    // Camera Controls
+    // Godot-inspired Multi-Touch Camera Controls (Full-Range Zoom & Smooth Pan/Orbit/Focus)
     void OrbitCamera(float deltaYawDeg, float deltaPitchDeg);
     void PanCamera(float deltaNormX, float deltaNormY);
     void ZoomCamera(float scaleFactor);
     void FocusCameraOnCenter();
+    void FocusCameraOnIslandOverview();
+    void FocusCameraOnSelected();
+    void DoubleTapFocus(float normX, float normY);
     void GetCameraState(float outParams[6]); // targetX, targetY, targetZ, yaw, pitch, dist
     void SetCameraState(const float params[6]);
 
@@ -98,6 +127,10 @@ public:
     void OnTouchMove(float normX, float normY, float deltaNormX, float deltaNormY, float deltaTime);
     void OnTouchUp();
     void OnTouchTap(float normX, float normY);
+
+    // Quick Measure (Ruler) Tool
+    void ClearRulerPoints();
+    void GetRulerState(float outData[11]) const; // [hasA, Ax,Ay,Az, hasB, Bx,By,Bz, midNormX, midNormY, midVisible]
 
     // Undo / Redo (unified terrain + prop history)
     bool Undo();
@@ -118,14 +151,20 @@ public:
     [[nodiscard]] std::string GetModelAnimationName(const std::string& assetId, int32_t animIdx);
     [[nodiscard]] float GetModelAnimationDuration(const std::string& assetId, int32_t animIdx);
 
-    // Prop Management
+    // Prop Management & Scene Tree Operations
     void SetActivePlacementAsset(const std::string& assetId);
     uint32_t PlacePropAt(const std::string& assetId, float x, float z);
     bool SelectProp(uint32_t propId);
     [[nodiscard]] uint32_t GetSelectedPropId();
+    bool SetPropVisible(uint32_t propId, bool visible);
+    bool SetPropLocked(uint32_t propId, bool locked);
+    bool RenameProp(uint32_t propId, const std::string& newName);
+    uint32_t DuplicateProp(uint32_t propId);
+    bool DeletePropById(uint32_t propId);
     bool UpdateSelectedPropTransform(float px, float py, float pz,
                                      float rx, float ry, float rz,
                                      float sx, float sy, float sz);
+    bool CommitSelectedPropTransformSnapshot();
     bool SnapSelectedPropToTerrain();
     bool DeleteSelectedProp();
     bool SetSelectedPropAnimation(int32_t animIndex, bool playing, bool loop, float timeSec = -1.0f);
@@ -153,7 +192,9 @@ private:
     struct GpuChunkMesh {
         GLuint vbo = 0;
         GLuint ibo = 0;
+        GLuint wireIbo = 0;
         uint32_t indexCount = 0;
+        uint32_t wireIndexCount = 0;
         int32_t builtLod = -1;
         bool dirty = true;
     };
@@ -161,7 +202,9 @@ private:
     struct GpuModelMesh {
         GLuint vbo = 0;
         GLuint ibo = 0;
+        GLuint wireIbo = 0;
         uint32_t indexCount = 0;
+        uint32_t wireIndexCount = 0;
         uint32_t vertexCount = 0;
         bool hasGpuBuffers = false;
     };
@@ -205,21 +248,26 @@ private:
     EditorToolMode m_toolMode = EditorToolMode::CAMERA;
     terrain::BrushSettings m_brush;
     MapPerfSettings m_perf;
+    MapVisualSettings m_visual;
     MapStatsSnapshot m_stats;
 
-    // Camera state
+    // Camera state (full-range mobile zoom 0.8m .. 4800m)
     float m_camTarget[3] = {1225.0f, 30.0f, 1225.0f};
-    float m_camYawDeg = 45.0f;
+    float m_camYawDeg = 42.0f;
     float m_camPitchDeg = 36.0f;
-    float m_camDist = 420.0f;
+    float m_camDist = 140.0f;
     int32_t m_viewportWidth = 1280;
     int32_t m_viewportHeight = 720;
 
-    // Brush preview state
+    // Brush & Ruler preview state
     bool m_brushPreviewVisible = false;
     float m_brushPreviewPos[3] = {1225.0f, 0.0f, 1225.0f};
     bool m_isSculptDragging = false;
     bool m_isPropTransformDragging = false;
+    bool m_rulerHasA = false;
+    bool m_rulerHasB = false;
+    float m_rulerA[3] = {0.0f, 0.0f, 0.0f};
+    float m_rulerB[3] = {0.0f, 0.0f, 0.0f};
 
     // Props & Models
     std::unordered_map<std::string, RegisteredModel> m_models;
@@ -239,13 +287,13 @@ private:
     GLuint m_terrainProgram = 0;
     GLuint m_propProgram = 0;
     GLuint m_wireProgram = 0;
+    GLuint m_skyProgram = 0;
     GLuint m_splatTex = 0;
     int32_t m_splatTexSize = 512;
     GLuint m_layerTextures[4] = {0, 0, 0, 0};
     GLuint m_dynamicSkinVbo = 0;
     GLuint m_wireBoxVbo = 0;
     GLuint m_skyVbo = 0;
-    GLuint m_skyProgram = 0;
     std::map<std::pair<int32_t, int32_t>, GpuChunkMesh> m_gpuChunks;
 
     void ReleaseGlResourcesLocked();
@@ -262,6 +310,8 @@ private:
                                 float outOrigin[3], float outDir[3]) const;
     void RecordPropUndoLocked(std::vector<PropInstance> beforeProps, uint32_t beforeSel);
     void PushTerrainUndoRecordLocked();
+    static std::string InferCategoryForAsset(const std::string& assetId);
+    float SnapValueIfEnabled(float v) const noexcept;
 };
 
 } // namespace qivforge::mapeditor

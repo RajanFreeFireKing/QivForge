@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -41,28 +40,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-enum class MapTopMode(val label: String) {
-    CAM("Cam"),
-    SCULPT("Sculpt"),
-    PAINT("Paint"),
-    PROPS("Props")
-}
-
-enum class MapSculptBrush(val nativeId: Int, val label: String) {
-    RAISE(0, "Raise"),
-    LOWER(1, "Lower"),
-    SMOOTH(2, "Smooth"),
-    FLATTEN(3, "Flatten")
-}
-
-enum class MapPropSubTool(val nativeMode: Int, val label: String) {
-    PLACE(3, "Tap Place"),
-    SELECT(4, "Select"),
-    MOVE(5, "Move"),
-    ROTATE(6, "Rotate"),
-    SCALE(7, "Scale")
-}
 
 @Composable
 fun MapEditorScreen(
@@ -93,18 +70,38 @@ fun MapEditorScreen(
         }
     }
 
-    var topMode by remember { mutableStateOf(MapTopMode.CAM) }
+    // Scene Tabs Workspace State
+    var sceneTabs by remember {
+        mutableStateOf(listOf(SceneTabWorkspace(id = "scene_1", title = "Island_Main")))
+    }
+    var activeSceneTabId by remember { mutableStateOf("scene_1") }
+    var nextSceneCounter by remember { mutableIntStateOf(2) }
+
+    // Core Tool & Brush State
+    var toolMode by remember { mutableStateOf(MapToolMode.CAMERA) }
     var sculptBrush by remember { mutableStateOf(MapSculptBrush.RAISE) }
-    var propSubTool by remember { mutableStateOf(MapPropSubTool.PLACE) }
     var brushSizeMeters by remember { mutableFloatStateOf(35.0f) }
     var brushStrength by remember { mutableFloatStateOf(0.55f) }
     var brushFalloff by remember { mutableIntStateOf(0) } // 0=Smooth, 1=Linear, 2=Sharp
     var selectedSplatLayer by remember { mutableIntStateOf(0) } // 0=Grass, 1=Sand, 2=Rock, 3=Road
 
+    // Performance & Godot Visual Settings
     var lowPolyPreview by remember { mutableStateOf(isLowRamDevice) }
     var lowRamSafeMode by remember { mutableStateOf(isLowRamDevice) }
     var cameraLockDuringPaint by remember { mutableStateOf(true) }
+    var visualSettings by remember { mutableStateOf(MapVisualSettingsUi()) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
 
+    // Mobile Glass HUD Dock States
+    var leftDockOpen by remember { mutableStateOf(false) }
+    var rightDockOpen by remember { mutableStateOf(false) }
+    var leftDockMini by remember { mutableStateOf(false) }
+    var rightDockMini by remember { mutableStateOf(false) }
+    var leftDockOpacity by remember { mutableFloatStateOf(0.82f) }
+    var rightDockOpacity by remember { mutableFloatStateOf(0.82f) }
+    var showBottomDock by remember { mutableStateOf(true) }
+
+    // Map & Scene Live State
     var isDirty by remember { mutableStateOf(false) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
@@ -114,15 +111,14 @@ fun MapEditorScreen(
 
     var worldSizeMeters by remember { mutableFloatStateOf(2450.0f) }
     var minHeightMeters by remember { mutableFloatStateOf(-20.0f) }
-    var maxHeightMeters by remember { mutableFloatStateOf(200.0f) }
+    var maxHeightMeters by remember { mutableFloatStateOf(220.0f) }
 
     var stats by remember { mutableStateOf(NativeBridge.MapStats()) }
     var propsList by remember { mutableStateOf<List<MapPropUiItem>>(emptyList()) }
     var selectedPropId by remember { mutableIntStateOf(0) }
     var activePlacementAsset by remember { mutableStateOf("house") }
     var customAssets by remember { mutableStateOf<List<CustomModelEntry>>(emptyList()) }
-    var showBottomDock by remember { mutableStateOf(true) }
-    var showInspector by remember { mutableStateOf(true) }
+    var rulerReadout by remember { mutableStateOf(RulerReadout()) }
 
     // Modals
     var showHeightmapModal by remember { mutableStateOf(false) }
@@ -141,50 +137,147 @@ fun MapEditorScreen(
     fun syncStateFromNative() {
         canUndo = NativeBridge.mapCanUndo()
         canRedo = NativeBridge.mapCanRedo()
+        val prevSel = selectedPropId
         selectedPropId = NativeBridge.mapGetSelectedPropId()
         propsList = MapLayoutSerializer.parsePropsJson(NativeBridge.mapGetPropsJson())
+        if (selectedPropId != 0 && selectedPropId != prevSel && !isPreviewPlaying) {
+            rightDockOpen = true
+        }
+        if (toolMode == MapToolMode.RULER) {
+            rulerReadout = parseRulerState(NativeBridge.mapGetRulerState())
+        }
     }
 
-    fun applyNativeToolAndBrush() {
-        val nativeMode = when (topMode) {
-            MapTopMode.CAM -> 0
-            MapTopMode.SCULPT -> 1
-            MapTopMode.PAINT -> 2
-            MapTopMode.PROPS -> propSubTool.nativeMode
-        }
-        NativeBridge.mapSetToolMode(nativeMode)
-        val nativeSculpt = if (topMode == MapTopMode.PAINT) 7 else sculptBrush.nativeId
+    fun pushNativeSettings() {
+        NativeBridge.mapSetToolMode(if (isPreviewPlaying) MapToolMode.CAMERA.nativeId else toolMode.nativeId)
+        val nativeSculpt = if (toolMode == MapToolMode.PAINT) 7 else sculptBrush.nativeId
         NativeBridge.mapSetBrush(nativeSculpt, brushSizeMeters, brushStrength, brushFalloff, selectedSplatLayer)
         NativeBridge.mapSetPerfSettings(
             lowPoly = lowPolyPreview,
             lowRam = lowRamSafeMode,
             cameraLock = cameraLockDuringPaint,
-            targetFps = if (lowRamSafeMode) 30 else 60
+            targetFps = if (lowRamSafeMode) 30 else 60,
+            drawDistMeters = if (lowRamSafeMode) 2600f else 4800f
         )
+        NativeBridge.mapSetVisualSettings(
+            wireframe = visualSettings.wireframe,
+            collisionHeatmap = visualSettings.collisionHeatmap,
+            gridSnap = visualSettings.gridSnap,
+            gridSnapMeters = visualSettings.gridSnapMeters,
+            maxSlopeDeg = visualSettings.maxWalkableSlopeDeg,
+            sunElevDeg = visualSettings.sunElevDeg,
+            sunAzimDeg = visualSettings.sunAzimDeg,
+            fogDensity = visualSettings.fogDensity
+        )
+    }
+
+    fun switchOrCreateSceneTab(targetId: String?, createNew: Boolean) {
+        if (isBusy) return
+        if (!createNew && targetId == activeSceneTabId) return
+        scope.launch {
+            isBusy = true
+            busyMessage = if (createNew) "Creating scene tab..." else "Switching scene tab..."
+            try {
+                // Save current scene snapshot in memory
+                val snapRes = withContext(Dispatchers.IO) {
+                    MapLayoutSerializer.buildSceneJson(
+                        lowPolyPreview = lowPolyPreview,
+                        lowRamSafeMode = lowRamSafeMode,
+                        cameraLock = cameraLockDuringPaint,
+                        customModels = customAssets,
+                        gridRes = if (lowRamSafeMode) 97 else 129,
+                        splatRes = if (lowRamSafeMode) 96 else 128
+                    )
+                }
+                val savedJson = snapRes.getOrNull()
+                val updatedTabs = sceneTabs.map { tab ->
+                    if (tab.id == activeSceneTabId) {
+                        tab.copy(
+                            snapshotJson = savedJson ?: tab.snapshotJson,
+                            worldSizeMeters = worldSizeMeters,
+                            minHeight = minHeightMeters,
+                            maxHeight = maxHeightMeters
+                        )
+                    } else tab
+                }
+
+                if (createNew) {
+                    val newId = "scene_$nextSceneCounter"
+                    val newTitle = "Scene_$nextSceneCounter"
+                    nextSceneCounter++
+                    val newTab = SceneTabWorkspace(id = newId, title = newTitle, worldSizeMeters = 2450f)
+                    sceneTabs = updatedTabs + newTab
+                    activeSceneTabId = newId
+                    withContext(Dispatchers.Default) {
+                        NativeBridge.mapClearProps()
+                        NativeBridge.mapResetSample(2450.0f)
+                    }
+                    worldSizeMeters = 2450.0f
+                    minHeightMeters = -20.0f
+                    maxHeightMeters = 220.0f
+                } else if (targetId != null) {
+                    sceneTabs = updatedTabs
+                    val targetTab = updatedTabs.firstOrNull { it.id == targetId }
+                    if (targetTab != null) {
+                        activeSceneTabId = targetTab.id
+                        if (targetTab.snapshotJson != null) {
+                            val loaded = withContext(Dispatchers.IO) {
+                                MapLayoutSerializer.applySceneJson(
+                                    context, workspaceDir, targetTab.snapshotJson, lowRamSafeMode
+                                )
+                            }
+                            loaded.onSuccess { st ->
+                                worldSizeMeters = st.worldSizeMeters
+                                minHeightMeters = st.minHeight
+                                maxHeightMeters = st.maxHeight
+                            }
+                        } else {
+                            withContext(Dispatchers.Default) {
+                                NativeBridge.mapClearProps()
+                                NativeBridge.mapResetSample(targetTab.worldSizeMeters)
+                            }
+                            worldSizeMeters = targetTab.worldSizeMeters
+                        }
+                    }
+                }
+                isDirty = false
+                syncStateFromNative()
+            } catch (t: Throwable) {
+                Toast.makeText(context, "Tab switch error: ${t.message}", Toast.LENGTH_SHORT).show()
+            }
+            isBusy = false
+        }
     }
 
     // Initialize Map Editor Native Runtime on first enter
     LaunchedEffect(Unit) {
         NativeBridge.mapInitDefault()
-        applyNativeToolAndBrush()
+        pushNativeSettings()
         syncStateFromNative()
         if (MapLayoutSerializer.hasAutoSave(workspaceDir)) {
             showRecoveryDialog = true
         }
     }
 
-    LaunchedEffect(topMode, sculptBrush, propSubTool, brushSizeMeters, brushStrength, brushFalloff, selectedSplatLayer, lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint) {
-        applyNativeToolAndBrush()
+    LaunchedEffect(
+        toolMode, sculptBrush, brushSizeMeters, brushStrength, brushFalloff,
+        selectedSplatLayer, lowPolyPreview, lowRamSafeMode, cameraLockDuringPaint,
+        visualSettings, isPreviewPlaying
+    ) {
+        pushNativeSettings()
     }
 
-    // Stats & Periodic Auto-Save Loop (15s)
+    // Stats & Periodic Auto-Save Loop (every ~60s on dirty)
     LaunchedEffect(Unit) {
         var ticks = 0
         while (isActive) {
             stats = NativeBridge.mapGetStats()
+            if (toolMode == MapToolMode.RULER) {
+                rulerReadout = parseRulerState(NativeBridge.mapGetRulerState())
+            }
             delay(250)
             ticks++
-            if (ticks % 60 == 0 && isDirty && !isBusy) {
+            if (ticks % 240 == 0 && isDirty && !isBusy) {
                 val ok = withContext(Dispatchers.IO) {
                     MapLayoutSerializer.saveAutoSave(
                         workspaceDir = workspaceDir,
@@ -221,7 +314,7 @@ fun MapEditorScreen(
     }
 
     // -------------------------------------------------------------------------
-    // Android SAF Launchers (Heightmap PNG, GLB/GLTF, JSON Save/Load, Mesh Export)
+    // Android SAF Launchers
     // -------------------------------------------------------------------------
     val pickHeightmapLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -305,8 +398,7 @@ fun MapEditorScreen(
                     }
                     activePlacementAsset = assetId
                     NativeBridge.mapSetActivePlacementAsset(assetId)
-                    topMode = MapTopMode.PROPS
-                    propSubTool = MapPropSubTool.PLACE
+                    toolMode = MapToolMode.PLACE
                     val animCnt = NativeBridge.mapGetModelAnimCount(assetId)
                     val animMsg = if (animCnt > 0) " ($animCnt anims)" else ""
                     Toast.makeText(context, "Imported '$cleanName'$animMsg — Tap map to place!", Toast.LENGTH_LONG).show()
@@ -432,168 +524,103 @@ fun MapEditorScreen(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Main UI Scaffold
-    // -------------------------------------------------------------------------
     val selectedProp = remember(propsList, selectedPropId) {
         propsList.firstOrNull { it.id == selectedPropId }
     }
 
     Scaffold(
         topBar = {
-            Surface(
-                color = theme.panel,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .border(1.dp, theme.outline)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(onClick = onOpenHub, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Apps, contentDescription = "Project Hub", tint = theme.onSurface)
-                    }
-
-                    Text("Map Editor", color = theme.onSurface, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    if (isDirty) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(theme.warning)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            if (NativeBridge.mapUndo()) {
-                                isDirty = true
-                                syncStateFromNative()
+            if (!isPreviewPlaying) {
+                MapTopBar(
+                    sceneTabs = sceneTabs,
+                    activeSceneTabId = activeSceneTabId,
+                    isDirty = isDirty,
+                    toolMode = toolMode,
+                    isPreviewPlaying = isPreviewPlaying,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    visualSettings = visualSettings,
+                    lowPolyPreview = lowPolyPreview,
+                    lowRamSafeMode = lowRamSafeMode,
+                    leftDockOpen = leftDockOpen,
+                    rightDockOpen = rightDockOpen,
+                    onToggleLeftDock = { leftDockOpen = !leftDockOpen },
+                    onToggleRightDock = { rightDockOpen = !rightDockOpen },
+                    onSelectSceneTab = { id -> switchOrCreateSceneTab(id, createNew = false) },
+                    onAddSceneTab = { switchOrCreateSceneTab(null, createNew = true) },
+                    onCloseSceneTab = { id ->
+                        if (sceneTabs.size > 1) {
+                            val remaining = sceneTabs.filter { it.id != id }
+                            if (activeSceneTabId == id && remaining.isNotEmpty()) {
+                                switchOrCreateSceneTab(remaining.first().id, createNew = false)
                             }
-                        },
-                        enabled = canUndo,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (canUndo) theme.onSurface else theme.outline)
-                    }
-
-                    IconButton(
-                        onClick = {
-                            if (NativeBridge.mapRedo()) {
-                                isDirty = true
-                                syncStateFromNative()
-                            }
-                        },
-                        enabled = canRedo,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (canRedo) theme.onSurface else theme.outline)
-                    }
-
-                    // 4 Primary Modes
-                    Row(
-                        modifier = Modifier
-                            .background(theme.panelAlt, RoundedCornerShape(8.dp))
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        MapTopMode.entries.forEach { m ->
-                            val active = topMode == m
-                            Surface(
-                                color = if (active) theme.primary else Color.Transparent,
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.clickable { topMode = m }
-                            ) {
-                                Text(
-                                    text = m.label,
-                                    color = if (active) theme.onPrimary else theme.onSurfaceMuted,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
+                            sceneTabs = remaining
                         }
-                    }
-
-                    // Low-Poly Preview Toggle
-                    FilterChip(
-                        selected = lowPolyPreview,
-                        onClick = { lowPolyPreview = !lowPolyPreview },
-                        label = { Text("Low-Poly", fontSize = 11.sp) },
-                        modifier = Modifier.height(30.dp)
-                    )
-
-                    // Low-RAM Safe Toggle
-                    FilterChip(
-                        selected = lowRamSafeMode,
-                        onClick = {
-                            lowRamSafeMode = !lowRamSafeMode
-                            Toast.makeText(
-                                context,
-                                if (lowRamSafeMode) "Safe RAM Mode ON (30fps / light textures)" else "Standard Quality Mode",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        label = { Text("Safe RAM", fontSize = 11.sp) },
-                        modifier = Modifier.height(30.dp)
-                    )
-
-                    // Heightmap 23399.png / PNG Import
-                    FilledTonalButton(
-                        onClick = { showHeightmapModal = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(Icons.Default.Landscape, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("23399.png", fontSize = 11.sp)
-                    }
-
-                    // JSON Save/Load
-                    FilledTonalButton(
-                        onClick = { showJsonModal = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("JSON", fontSize = 11.sp)
-                    }
-
-                    // Export .GLB / .OBJ
-                    Button(
-                        onClick = { showExportModal = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, tint = Color.Black, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Export", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.onSurfaceMuted)
-                    }
-                }
+                    },
+                    onTogglePreview = { isPreviewPlaying = !isPreviewPlaying },
+                    onSelectToolMode = { mode -> toolMode = mode },
+                    onUndo = {
+                        if (NativeBridge.mapUndo()) {
+                            isDirty = true
+                            syncStateFromNative()
+                        }
+                    },
+                    onRedo = {
+                        if (NativeBridge.mapRedo()) {
+                            isDirty = true
+                            syncStateFromNative()
+                        }
+                    },
+                    onToggleGridSnap = {
+                        visualSettings = visualSettings.copy(gridSnap = !visualSettings.gridSnap)
+                    },
+                    onToggleCollisionHeatmap = {
+                        visualSettings = visualSettings.copy(collisionHeatmap = !visualSettings.collisionHeatmap)
+                    },
+                    onToggleRuler = {
+                        if (toolMode == MapToolMode.RULER) {
+                            toolMode = MapToolMode.CAMERA
+                        } else {
+                            NativeBridge.mapClearRuler()
+                            rulerReadout = RulerReadout()
+                            toolMode = MapToolMode.RULER
+                        }
+                    },
+                    onToggleWireframe = {
+                        visualSettings = visualSettings.copy(wireframe = !visualSettings.wireframe)
+                    },
+                    onToggleLowPoly = { lowPolyPreview = !lowPolyPreview },
+                    onToggleLowRam = {
+                        lowRamSafeMode = !lowRamSafeMode
+                        Toast.makeText(
+                            context,
+                            if (lowRamSafeMode) "Safe RAM Mode ON (30fps)" else "Standard Quality Mode",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onOpenHeightmapModal = { showHeightmapModal = true },
+                    onOpenJsonModal = { showJsonModal = true },
+                    onOpenExportModal = { showExportModal = true },
+                    onFocusIslandOverview = { NativeBridge.mapFocusIslandOverview() },
+                    onOpenHub = onOpenHub,
+                    onOpenSettings = onOpenSettings
+                )
             }
         },
-        containerColor = theme.surface
+        containerColor = GodotHudColors.CharcoalBg
     ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // 1. Live OpenGL ES 3.0 3D Map Viewport
+            // 1. Live OpenGL ES 3.0 3D Map Viewport (Full Area Behind Translucent Glass HUD)
             MapGlViewport(
                 lowRamSafeMode = lowRamSafeMode,
+                doubleTapFocusEnabled = isPreviewPlaying || (
+                    toolMode != MapToolMode.PLACE &&
+                        toolMode != MapToolMode.RULER
+                    ),
                 onInteractionFinished = {
                     isDirty = true
                     syncStateFromNative()
@@ -601,323 +628,315 @@ fun MapEditorScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 2. Top-Left Stats Overlay
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                StatsBadge(
-                    stats = EngineStats(
-                        fps = stats.fps,
-                        frameMs = stats.frameMs,
-                        drawCalls = stats.drawCalls,
-                        triangles = stats.triangles
-                    )
-                )
-
-                Surface(
-                    color = Color(0xBF121418),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.border(1.dp, theme.outline.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                ) {
-                    Text(
-                        text = "${worldSizeMeters.toInt()}m² · ${stats.loadedChunks} Chunks · ${stats.propCount} Props · $autoSaveLabel",
-                        color = theme.onSurfaceMuted,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // 3. Top-Right Quick Viewport Controls (Center Cam + Toggle Dock + Toggle Inspector)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (topMode == MapTopMode.SCULPT || topMode == MapTopMode.PAINT) {
-                    FilterChip(
-                        selected = cameraLockDuringPaint,
-                        onClick = { cameraLockDuringPaint = !cameraLockDuringPaint },
-                        label = { Text(if (cameraLockDuringPaint) "1F Brush" else "1F Orbit", fontSize = 11.sp) }
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = { NativeBridge.mapFocusCenter() },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = "Center Camera", modifier = Modifier.size(18.dp))
-                }
-                FilledTonalIconButton(
-                    onClick = { showBottomDock = !showBottomDock },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        if (showBottomDock) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
-                        contentDescription = "Toggle Tools",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                if (selectedProp != null) {
-                    FilledTonalIconButton(
-                        onClick = { showInspector = !showInspector },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(Icons.Default.Tune, contentDescription = "Inspector", modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-
-            // 4. Right Floating Selected Prop & Animation Preview Panel
-            if (selectedProp != null && showInspector) {
-                SelectedPropInspectorCard(
-                    prop = selectedProp,
-                    theme = theme,
-                    onClose = { showInspector = false },
-                    onSnapToGround = {
-                        if (NativeBridge.mapSnapSelectedPropToTerrain()) {
-                            isDirty = true
-                            syncStateFromNative()
-                        }
-                    },
-                    onTransformUpdate = { px, py, pz, rx, ry, rz, sx, sy, sz ->
-                        NativeBridge.mapUpdateSelectedPropTransform(px, py, pz, rx, ry, rz, sx, sy, sz)
-                        isDirty = true
-                        syncStateFromNative()
-                    },
-                    onAnimChange = { animIdx, playing, loop, resetTime ->
-                        NativeBridge.mapSetSelectedPropAnim(
-                            animIdx = animIdx,
-                            playing = playing,
-                            loop = loop,
-                            timeSec = if (resetTime) 0.0f else -1.0f
-                        )
-                        isDirty = true
-                        syncStateFromNative()
-                    },
-                    onDelete = {
-                        if (NativeBridge.mapDeleteSelectedProp()) {
-                            isDirty = true
-                            syncStateFromNative()
-                        }
-                    },
+            // 2. HUD Overlay Grid (Left Dock + Center Viewport Controls + Right Dock + Bottom Tool Bar)
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 10.dp, top = 46.dp, bottom = if (showBottomDock) 126.dp else 12.dp)
-                )
-            }
-
-            // 5. Bottom Context-Sensitive Tool Dock
-            if (showBottomDock) {
-                Surface(
-                    color = Color(0xEB151820),
-                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .weight(1f)
                         .fillMaxWidth()
-                        .border(1.dp, theme.outline.copy(alpha = 0.7f), RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                        .padding(8.dp)
                 ) {
+                    // Center-Top Viewport Stats & Quick Camera Focus Pills
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .align(Alignment.TopCenter),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        when (topMode) {
-                            MapTopMode.CAM -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "1-finger drag: Orbit · 2-finger pinch/drag: Zoom & Pan · Tap prop to inspect/animate",
-                                        color = theme.onSurfaceMuted,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    OutlinedButton(
-                                        onClick = { NativeBridge.mapFocusCenter() },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Text("Center Map", fontSize = 11.sp)
-                                    }
-                                }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatsBadge(
+                                stats = EngineStats(
+                                    fps = stats.fps,
+                                    frameMs = stats.frameMs,
+                                    drawCalls = stats.drawCalls,
+                                    triangles = stats.triangles
+                                )
+                            )
+                            Surface(
+                                color = GodotHudColors.CharcoalBg.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    GodotHudColors.BorderGlow.copy(alpha = 0.7f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                            ) {
+                                Text(
+                                    text = "${worldSizeMeters.toInt()}m · ${stats.propCount} Props · $autoSaveLabel",
+                                    color = GodotHudColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                )
                             }
+                        }
 
-                            MapTopMode.SCULPT -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                        // Quick Focus & Brush Camera Controls Pill
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ViewportQuickPill(
+                                label = "Island View",
+                                icon = Icons.Default.Terrain,
+                                accent = GodotHudColors.CyanGlow,
+                                onClick = { NativeBridge.mapFocusIslandOverview() }
+                            )
+                            if (selectedProp != null) {
+                                ViewportQuickPill(
+                                    label = "Focus ${selectedProp.name.take(10)}",
+                                    icon = Icons.Default.CenterFocusStrong,
+                                    accent = GodotHudColors.BlueAccent,
+                                    onClick = { NativeBridge.mapFocusSelected() }
+                                )
+                            }
+                            if (toolMode == MapToolMode.SCULPT || toolMode == MapToolMode.PAINT) {
+                                ViewportQuickPill(
+                                    label = if (cameraLockDuringPaint) "1F Brush" else "1F Orbit",
+                                    icon = if (cameraLockDuringPaint) Icons.Default.Brush else Icons.Default.Visibility,
+                                    accent = if (cameraLockDuringPaint) GodotHudColors.WarningAmber else GodotHudColors.TextMuted,
+                                    onClick = { cameraLockDuringPaint = !cameraLockDuringPaint }
+                                )
+                            }
+                            if (isPreviewPlaying) {
+                                Button(
+                                    onClick = { isPreviewPlaying = false },
+                                    colors = ButtonDefaults.buttonColors(containerColor = GodotHudColors.DangerRed),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
                                 ) {
-                                    MapSculptBrush.entries.forEach { b ->
-                                        FilterChip(
-                                            selected = sculptBrush == b,
-                                            onClick = { sculptBrush = b },
-                                            label = { Text(b.label, fontSize = 11.sp) },
-                                            modifier = Modifier.height(28.dp)
-                                        )
-                                    }
+                                    Icon(Icons.Default.Stop, null, tint = Color.Black, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    listOf(0 to "Smooth", 1 to "Linear", 2 to "Sharp").forEach { (id, lbl) ->
-                                        FilterChip(
-                                            selected = brushFalloff == id,
-                                            onClick = { brushFalloff = id },
-                                            label = { Text(lbl, fontSize = 10.sp) },
-                                            modifier = Modifier.height(28.dp)
-                                        )
-                                    }
+                                    Text("Exit Play", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
-                                BrushSlidersRow(
-                                    sizeMeters = brushSizeMeters,
-                                    strength = brushStrength,
-                                    theme = theme,
-                                    onSizeChange = { brushSizeMeters = it },
-                                    onStrengthChange = { brushStrength = it }
+                            } else {
+                                ViewportQuickPill(
+                                    label = if (showBottomDock) "Hide Bar" else "Tools",
+                                    icon = if (showBottomDock) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                    accent = GodotHudColors.TextMuted,
+                                    onClick = { showBottomDock = !showBottomDock }
                                 )
                             }
+                        }
 
-                            MapTopMode.PAINT -> {
-                                val layers = listOf(
-                                    Triple(0, "Grass", Color(0xFF4CAF50)),
-                                    Triple(1, "Sand", Color(0xFFE5C158)),
-                                    Triple(2, "Rock", Color(0xFF787A7E)),
-                                    Triple(3, "Road", Color(0xFF34383F))
+                        // Active Ruler HUD Readout
+                        if (!isPreviewPlaying && toolMode == MapToolMode.RULER) {
+                            Surface(
+                                color = GodotHudColors.CharcoalBg.copy(alpha = 0.88f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    GodotHudColors.WarningAmber.copy(alpha = 0.75f),
+                                    RoundedCornerShape(8.dp)
                                 )
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Splat:", color = theme.onSurfaceMuted, fontSize = 11.sp)
-                                    layers.forEach { (idx, label, col) ->
-                                        val sel = selectedSplatLayer == idx
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(if (sel) theme.primary.copy(alpha = 0.25f) else theme.panelAlt)
-                                                .border(
-                                                    1.5.dp,
-                                                    if (sel) theme.primary else theme.outline,
-                                                    RoundedCornerShape(16.dp)
-                                                )
-                                                .clickable { selectedSplatLayer = idx }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clip(CircleShape)
-                                                    .background(col)
-                                            )
-                                            Text(label, color = theme.onSurface, fontSize = 11.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
-                                        }
+                                    Icon(Icons.Default.Straighten, null, tint = GodotHudColors.WarningAmber, modifier = Modifier.size(15.dp))
+                                    val msg = when {
+                                        !rulerReadout.hasA -> "Ruler: Tap Point A on terrain"
+                                        !rulerReadout.hasB -> "Point A (${rulerReadout.ax.toInt()}, ${rulerReadout.az.toInt()}) — Tap Point B"
+                                        else -> "Distance: ${"%.1f".format(rulerReadout.distance3dMeters())} m (Horiz ${"%.1f".format(rulerReadout.distanceHorizMeters())} m)"
                                     }
-                                }
-                                BrushSlidersRow(
-                                    sizeMeters = brushSizeMeters,
-                                    strength = brushStrength,
-                                    theme = theme,
-                                    onSizeChange = { brushSizeMeters = it },
-                                    onStrengthChange = { brushStrength = it }
-                                )
-                            }
-
-                            MapTopMode.PROPS -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    MapPropSubTool.entries.forEach { st ->
-                                        FilterChip(
-                                            selected = propSubTool == st,
-                                            onClick = { propSubTool = st },
-                                            label = { Text(st.label, fontSize = 11.sp) },
-                                            modifier = Modifier.height(28.dp)
-                                        )
-                                    }
-                                    if (selectedProp != null) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                if (NativeBridge.mapDeleteSelectedProp()) {
-                                                    isDirty = true
-                                                    syncStateFromNative()
-                                                }
-                                            },
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = theme.error.copy(alpha = 0.2f),
-                                                contentColor = theme.error
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(28.dp)
-                                        ) {
-                                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Delete", fontSize = 11.sp)
-                                        }
-                                    }
-                                }
-
-                                val allPaletteItems = buildList {
-                                    add("house" to "House")
-                                    add("tree" to "Tree")
-                                    add("grass" to "Grass")
-                                    add("rock" to "Rock")
-                                    add("character" to "Character (Anim)")
-                                    customAssets.forEach { add(it.assetId to it.displayName) }
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = { pickGltfLauncher.launch(arrayOf("*/*")) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Import .GLB/.GLTF", fontSize = 11.sp)
-                                    }
-                                    allPaletteItems.forEach { (id, title) ->
-                                        val isAssetSelected = activePlacementAsset == id
-                                        FilterChip(
-                                            selected = isAssetSelected,
-                                            onClick = {
-                                                activePlacementAsset = id
-                                                NativeBridge.mapSetActivePlacementAsset(id)
-                                                propSubTool = MapPropSubTool.PLACE
-                                            },
-                                            label = { Text(title, fontSize = 11.sp) },
-                                            modifier = Modifier.height(30.dp)
+                                    Text(msg, color = GodotHudColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    if (rulerReadout.hasA) {
+                                        Text(
+                                            text = "Reset",
+                                            color = GodotHudColors.CyanGlow,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.clickable {
+                                                NativeBridge.mapClearRuler()
+                                                rulerReadout = RulerReadout()
+                                            }
                                         )
                                     }
                                 }
                             }
                         }
                     }
+
+                    // LEFT COLLAPSIBLE GLASS DOCK (Scene Tree)
+                    if (!isPreviewPlaying) {
+                        if (leftDockOpen) {
+                            SceneTreeGlassDock(
+                                propsList = propsList,
+                                selectedPropId = selectedPropId,
+                                worldSizeMeters = worldSizeMeters,
+                                opacity = leftDockOpacity,
+                                miniMode = leftDockMini,
+                                onOpacityChange = { leftDockOpacity = it },
+                                onToggleMiniMode = { leftDockMini = !leftDockMini },
+                                onCollapse = { leftDockOpen = false },
+                                onFocusIslandOverview = { NativeBridge.mapFocusIslandOverview() },
+                                onSelectProp = { id ->
+                                    if (NativeBridge.mapSelectProp(id)) {
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onFocusProp = { id ->
+                                    NativeBridge.mapSelectProp(id)
+                                    NativeBridge.mapFocusSelected()
+                                    syncStateFromNative()
+                                },
+                                onToggleVisible = { id, vis ->
+                                    if (NativeBridge.mapSetPropVisible(id, vis)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onToggleLocked = { id, locked ->
+                                    if (NativeBridge.mapSetPropLocked(id, locked)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onDuplicateProp = { id ->
+                                    val dupId = NativeBridge.mapDuplicateProp(id)
+                                    if (dupId != 0) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onRenameProp = { id, name ->
+                                    if (NativeBridge.mapRenameProp(id, name)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onDeleteProp = { id ->
+                                    if (NativeBridge.mapDeletePropById(id)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.CenterStart)
+                            )
+                        } else {
+                            CollapsedDockHandle(
+                                icon = Icons.Default.AccountTree,
+                                label = "Tree",
+                                tint = GodotHudColors.CyanGlow,
+                                onClick = { leftDockOpen = true },
+                                modifier = Modifier.align(Alignment.CenterStart)
+                            )
+                        }
+
+                        // RIGHT COLLAPSIBLE GLASS DOCK (Inspector)
+                        if (rightDockOpen) {
+                            InspectorGlassDock(
+                                selectedProp = selectedProp,
+                                brushSizeMeters = brushSizeMeters,
+                                brushStrength = brushStrength,
+                                brushFalloff = brushFalloff,
+                                selectedSplatLayer = selectedSplatLayer,
+                                visualSettings = visualSettings,
+                                opacity = rightDockOpacity,
+                                miniMode = rightDockMini,
+                                onOpacityChange = { rightDockOpacity = it },
+                                onToggleMiniMode = { rightDockMini = !rightDockMini },
+                                onCollapse = { rightDockOpen = false },
+                                onBrushSizeChange = { brushSizeMeters = it },
+                                onBrushStrengthChange = { brushStrength = it },
+                                onBrushFalloffChange = { brushFalloff = it },
+                                onSelectSplatLayer = { layerIdx ->
+                                    selectedSplatLayer = layerIdx
+                                    toolMode = MapToolMode.PAINT
+                                },
+                                onGridSnapStepChange = { step ->
+                                    visualSettings = visualSettings.copy(gridSnapMeters = step)
+                                },
+                                onFocusSelected = { NativeBridge.mapFocusSelected() },
+                                onSnapToGround = {
+                                    if (NativeBridge.mapSnapSelectedPropToTerrain()) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onToggleLocked = { id, locked ->
+                                    if (NativeBridge.mapSetPropLocked(id, locked)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onDuplicateProp = { id ->
+                                    if (NativeBridge.mapDuplicateProp(id) != 0) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                onTransformUpdate = { px, py, pz, rx, ry, rz, sx, sy, sz ->
+                                    NativeBridge.mapUpdateSelectedPropTransform(px, py, pz, rx, ry, rz, sx, sy, sz)
+                                    isDirty = true
+                                    syncStateFromNative()
+                                },
+                                onAnimChange = { animIdx, playing, loop, resetTime ->
+                                    NativeBridge.mapSetSelectedPropAnim(
+                                        animIdx = animIdx,
+                                        playing = playing,
+                                        loop = loop,
+                                        timeSec = if (resetTime) 0.0f else -1.0f
+                                    )
+                                    isDirty = true
+                                    syncStateFromNative()
+                                },
+                                onDeleteProp = { id ->
+                                    if (NativeBridge.mapDeletePropById(id)) {
+                                        isDirty = true
+                                        syncStateFromNative()
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        } else {
+                            CollapsedDockHandle(
+                                icon = Icons.Default.Tune,
+                                label = "Insp",
+                                tint = GodotHudColors.BlueAccent,
+                                onClick = { rightDockOpen = true },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+                    }
+                }
+
+                // 3. Bottom Glass Mode & Context Tool Dock
+                if (showBottomDock && !isPreviewPlaying) {
+                    BottomGlassToolBar(
+                        toolMode = toolMode,
+                        sculptBrush = sculptBrush,
+                        brushFalloff = brushFalloff,
+                        brushSizeMeters = brushSizeMeters,
+                        brushStrength = brushStrength,
+                        selectedSplatLayer = selectedSplatLayer,
+                        activePlacementAsset = activePlacementAsset,
+                        customAssets = customAssets,
+                        onSelectToolMode = { toolMode = it },
+                        onSelectSculptBrush = { sculptBrush = it },
+                        onBrushFalloffChange = { brushFalloff = it },
+                        onBrushSizeChange = { brushSizeMeters = it },
+                        onBrushStrengthChange = { brushStrength = it },
+                        onSelectSplatLayer = { selectedSplatLayer = it },
+                        onSelectPlacementAsset = { assetId ->
+                            activePlacementAsset = assetId
+                            NativeBridge.mapSetActivePlacementAsset(assetId)
+                            toolMode = MapToolMode.PLACE
+                        },
+                        onPickGltf = { pickGltfLauncher.launch(arrayOf("*/*")) },
+                        onPickHeightmap = { showHeightmapModal = true },
+                        onOpenJsonModal = { showJsonModal = true },
+                        onOpenExportModal = { showExportModal = true },
+                        onFocusCenter = { NativeBridge.mapFocusCenter() }
+                    )
                 }
             }
 
-            // 6. Loading / Exporting Non-Blocking Progress Overlay
+            // Non-blocking Busy Progress Overlay
             if (isBusy) {
                 Box(
                     modifier = Modifier
@@ -927,17 +946,17 @@ fun MapEditorScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        color = theme.panel,
+                        color = GodotHudColors.CharcoalSurface,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.border(1.dp, theme.outline, RoundedCornerShape(12.dp))
+                        modifier = Modifier.border(1.dp, GodotHudColors.CyanGlow, RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             modifier = Modifier.padding(20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            CircularProgressIndicator(color = theme.primary, modifier = Modifier.size(28.dp))
-                            Text(busyMessage, color = theme.onSurface, fontSize = 13.sp)
+                            CircularProgressIndicator(color = GodotHudColors.CyanGlow, modifier = Modifier.size(28.dp))
+                            Text(busyMessage, color = GodotHudColors.TextPrimary, fontSize = 13.sp)
                         }
                     }
                 }
@@ -946,7 +965,7 @@ fun MapEditorScreen(
     }
 
     // -------------------------------------------------------------------------
-    // Dialogs
+    // Dialogs (Heightmap 23399.png, Scene JSON, Export .GLB/.OBJ, Auto-Save Recovery)
     // -------------------------------------------------------------------------
     if (showHeightmapModal) {
         HeightmapImportDialog(
@@ -1046,12 +1065,12 @@ fun MapEditorScreen(
     if (showRecoveryDialog) {
         AlertDialog(
             onDismissRequest = { showRecoveryDialog = false },
-            containerColor = theme.panel,
-            title = { Text("Recover Auto-Saved Map?", color = theme.onSurface, fontWeight = FontWeight.Bold) },
+            containerColor = GodotHudColors.CharcoalSurface,
+            title = { Text("Recover Auto-Saved Map?", color = GodotHudColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "An auto-saved map layout was found on this device. Would you like to restore it or start with a fresh 2450m sample map?",
-                    color = theme.onSurfaceMuted,
+                    "An auto-saved map layout was found on this device. Would you like to restore it or start fresh?",
+                    color = GodotHudColors.TextMuted,
                     fontSize = 13.sp
                 )
             },
@@ -1082,9 +1101,9 @@ fun MapEditorScreen(
                             isBusy = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = theme.primary)
+                    colors = ButtonDefaults.buttonColors(containerColor = GodotHudColors.CyanGlow)
                 ) {
-                    Text("Recover Map", color = theme.onPrimary)
+                    Text("Recover Map", color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1094,7 +1113,7 @@ fun MapEditorScreen(
                         showRecoveryDialog = false
                     }
                 ) {
-                    Text("Start Fresh", color = theme.error)
+                    Text("Start Fresh", color = GodotHudColors.DangerRed)
                 }
             }
         )
@@ -1102,211 +1121,307 @@ fun MapEditorScreen(
 }
 
 @Composable
+private fun CollapsedDockHandle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(GodotHudColors.CharcoalBg.copy(alpha = 0.72f))
+            .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(label, color = GodotHudColors.TextPrimary, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun ViewportQuickPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .height(26.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(GodotHudColors.CharcoalBg.copy(alpha = 0.78f))
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(13.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp))
+        Text(label, color = GodotHudColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun BottomGlassToolBar(
+    toolMode: MapToolMode,
+    sculptBrush: MapSculptBrush,
+    brushFalloff: Int,
+    brushSizeMeters: Float,
+    brushStrength: Float,
+    selectedSplatLayer: Int,
+    activePlacementAsset: String,
+    customAssets: List<CustomModelEntry>,
+    onSelectToolMode: (MapToolMode) -> Unit,
+    onSelectSculptBrush: (MapSculptBrush) -> Unit,
+    onBrushFalloffChange: (Int) -> Unit,
+    onBrushSizeChange: (Float) -> Unit,
+    onBrushStrengthChange: (Float) -> Unit,
+    onSelectSplatLayer: (Int) -> Unit,
+    onSelectPlacementAsset: (String) -> Unit,
+    onPickGltf: () -> Unit,
+    onPickHeightmap: () -> Unit,
+    onOpenJsonModal: () -> Unit,
+    onOpenExportModal: () -> Unit,
+    onFocusCenter: () -> Unit
+) {
+    Surface(
+        color = GodotHudColors.CharcoalBg.copy(alpha = 0.90f),
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, GodotHudColors.BorderGlow, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Primary Mode Pills + Quick File Actions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    MapToolMode.CAMERA to "Orbit",
+                    MapToolMode.SCULPT to "Sculpt",
+                    MapToolMode.PAINT to "Paint",
+                    MapToolMode.PLACE to "Assets & Place"
+                ).forEach { (mode, title) ->
+                    val active = when (mode) {
+                        MapToolMode.PLACE -> toolMode in listOf(
+                            MapToolMode.PLACE, MapToolMode.SELECT, MapToolMode.MOVE,
+                            MapToolMode.ROTATE, MapToolMode.SCALE
+                        )
+                        else -> toolMode == mode
+                    }
+                    FilterChip(
+                        selected = active,
+                        onClick = { onSelectToolMode(mode) },
+                        label = { Text(title, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) },
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
+
+                Spacer(Modifier.width(4.dp))
+                OutlinedButton(
+                    onClick = onPickHeightmap,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("23399.png", fontSize = 10.sp, color = GodotHudColors.CyanGlow)
+                }
+                OutlinedButton(
+                    onClick = onOpenJsonModal,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("JSON", fontSize = 10.sp, color = GodotHudColors.BlueAccent)
+                }
+                Button(
+                    onClick = onOpenExportModal,
+                    colors = ButtonDefaults.buttonColors(containerColor = GodotHudColors.CyanGlow),
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Export", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // Context Strip based on active mode
+            when (toolMode) {
+                MapToolMode.CAMERA, MapToolMode.WALK, MapToolMode.RULER -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "1F Drag: Orbit · 2F Pinch: Full-Map Zoom · 2F Drag: Pan · Double-Tap: Focus",
+                            color = GodotHudColors.TextMuted,
+                            fontSize = 10.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = onFocusCenter,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Text("Center Map", fontSize = 10.sp, color = GodotHudColors.CyanGlow)
+                        }
+                    }
+                }
+
+                MapToolMode.SCULPT -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MapSculptBrush.entries.forEach { b ->
+                            FilterChip(
+                                selected = sculptBrush == b,
+                                onClick = { onSelectSculptBrush(b) },
+                                label = { Text(b.label, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                        listOf(0 to "Smooth", 1 to "Linear", 2 to "Sharp").forEach { (id, lbl) ->
+                            FilterChip(
+                                selected = brushFalloff == id,
+                                onClick = { onBrushFalloffChange(id) },
+                                label = { Text(lbl, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                    }
+                    BrushSlidersRow(
+                        sizeMeters = brushSizeMeters,
+                        strength = brushStrength,
+                        onSizeChange = onBrushSizeChange,
+                        onStrengthChange = onBrushStrengthChange
+                    )
+                }
+
+                MapToolMode.PAINT -> {
+                    val layers = listOf(
+                        Triple(0, "Grass", Color(0xFF4CAF50)),
+                        Triple(1, "Sand", Color(0xFFE5C158)),
+                        Triple(2, "Rock", Color(0xFF787A7E)),
+                        Triple(3, "Road", Color(0xFF34383F))
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        layers.forEach { (idx, label, col) ->
+                            val sel = selectedSplatLayer == idx
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (sel) GodotHudColors.CyanGlow.copy(alpha = 0.22f) else GodotHudColors.CharcoalSurface)
+                                    .border(1.dp, if (sel) GodotHudColors.CyanGlow else GodotHudColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                    .clickable { onSelectSplatLayer(idx) }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(col))
+                                Text(label, color = GodotHudColors.TextPrimary, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                    BrushSlidersRow(
+                        sizeMeters = brushSizeMeters,
+                        strength = brushStrength,
+                        onSizeChange = onBrushSizeChange,
+                        onStrengthChange = onBrushStrengthChange
+                    )
+                }
+
+                MapToolMode.PLACE, MapToolMode.SELECT, MapToolMode.MOVE, MapToolMode.ROTATE, MapToolMode.SCALE -> {
+                    val allPaletteItems = buildList {
+                        add("house" to "House")
+                        add("tree" to "Tree")
+                        add("grass" to "Grass")
+                        add("rock" to "Rock")
+                        add("character" to "Character (Anim)")
+                        customAssets.forEach { add(it.assetId to it.displayName) }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onPickGltf,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Import .GLB/.GLTF", fontSize = 10.sp)
+                        }
+                        allPaletteItems.forEach { (id, title) ->
+                            FilterChip(
+                                selected = activePlacementAsset == id && toolMode == MapToolMode.PLACE,
+                                onClick = { onSelectPlacementAsset(id) },
+                                label = { Text(title, fontSize = 10.sp) },
+                                modifier = Modifier.height(28.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BrushSlidersRow(
     sizeMeters: Float,
     strength: Float,
-    theme: io.qivora.qivforge.theme.ThemeTokens,
     onSizeChange: (Float) -> Unit,
     onStrengthChange: (Float) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text("Size ${sizeMeters.toInt()}m", color = theme.onSurface, fontSize = 11.sp, modifier = Modifier.width(62.dp))
+            Text("Size ${sizeMeters.toInt()}m", color = GodotHudColors.TextPrimary, fontSize = 10.sp, modifier = Modifier.width(58.dp))
             Slider(
                 value = sizeMeters,
                 onValueChange = onSizeChange,
                 valueRange = 4f..160f,
-                modifier = Modifier.weight(1f).height(26.dp)
+                modifier = Modifier.weight(1f).height(24.dp)
             )
         }
         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text("Str ${(strength * 100).toInt()}%", color = theme.onSurface, fontSize = 11.sp, modifier = Modifier.width(56.dp))
+            Text("Str ${(strength * 100).toInt()}%", color = GodotHudColors.TextPrimary, fontSize = 10.sp, modifier = Modifier.width(52.dp))
             Slider(
                 value = strength,
                 onValueChange = onStrengthChange,
                 valueRange = 0.05f..1.0f,
-                modifier = Modifier.weight(1f).height(26.dp)
+                modifier = Modifier.weight(1f).height(24.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun SelectedPropInspectorCard(
-    prop: MapPropUiItem,
-    theme: io.qivora.qivforge.theme.ThemeTokens,
-    onClose: () -> Unit,
-    onSnapToGround: () -> Unit,
-    onTransformUpdate: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
-    onAnimChange: (animIdx: Int, playing: Boolean, loop: Boolean, resetTime: Boolean) -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val animCount = remember(prop.assetId) { NativeBridge.mapGetModelAnimCount(prop.assetId) }
-    val animNames = remember(prop.assetId, animCount) {
-        (0 until animCount).map { idx ->
-            NativeBridge.mapGetModelAnimName(prop.assetId, idx).ifBlank { "Clip $idx" }
-        }
-    }
-
-    Surface(
-        color = Color(0xEC161A22),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-            .width(235.dp)
-            .border(1.dp, theme.outline, RoundedCornerShape(12.dp))
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(10.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(prop.name, color = theme.onSurface, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                    Text(
-                        "X: ${prop.posX.toInt()}m · Z: ${prop.posZ.toInt()}m",
-                        color = theme.accent,
-                        fontSize = 10.sp
-                    )
-                }
-                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = theme.onSurfaceMuted, modifier = Modifier.size(16.dp))
-                }
-            }
-
-            // Ground Snap + Y Offset
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onSnapToGround,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.weight(1f).height(28.dp)
-                ) {
-                    Text("Snap Ground", fontSize = 10.sp)
-                }
-                OutlinedButton(
-                    onClick = {
-                        onTransformUpdate(prop.posX, prop.posY - 0.5f, prop.posZ, prop.rotX, prop.rotY, prop.rotZ, prop.scaleX, prop.scaleY, prop.scaleZ)
-                    },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.height(28.dp)
-                ) { Text("Y-", fontSize = 10.sp) }
-                OutlinedButton(
-                    onClick = {
-                        onTransformUpdate(prop.posX, prop.posY + 0.5f, prop.posZ, prop.rotX, prop.rotY, prop.rotZ, prop.scaleX, prop.scaleY, prop.scaleZ)
-                    },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.height(28.dp)
-                ) { Text("Y+", fontSize = 10.sp) }
-            }
-
-            // Rotation Y Slider
-            Column {
-                Text("Rotate Y: ${prop.rotY.toInt()}°", color = theme.onSurfaceMuted, fontSize = 11.sp)
-                Slider(
-                    value = prop.rotY.coerceIn(0f, 360f),
-                    onValueChange = { ry ->
-                        onTransformUpdate(prop.posX, prop.posY, prop.posZ, prop.rotX, ry, prop.rotZ, prop.scaleX, prop.scaleY, prop.scaleZ)
-                    },
-                    valueRange = 0f..360f,
-                    modifier = Modifier.height(26.dp)
-                )
-            }
-
-            // Uniform Scale Slider
-            Column {
-                Text("Scale: ${"%.2f".format(prop.scaleX)}x", color = theme.onSurfaceMuted, fontSize = 11.sp)
-                Slider(
-                    value = prop.scaleX.coerceIn(0.2f, 8.0f),
-                    onValueChange = { sc ->
-                        onTransformUpdate(prop.posX, prop.posY, prop.posZ, prop.rotX, prop.rotY, prop.rotZ, sc, sc, sc)
-                    },
-                    valueRange = 0.2f..8.0f,
-                    modifier = Modifier.height(26.dp)
-                )
-            }
-
-            // Embedded Animation Preview Controls
-            if (animCount > 0) {
-                HorizontalDivider(color = theme.outline)
-                Text("Animation Preview ($animCount)", color = theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
-
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    animNames.forEachIndexed { idx, clipName ->
-                        FilterChip(
-                            selected = prop.animIndex == idx,
-                            onClick = { onAnimChange(idx, prop.animPlaying, prop.animLoop, true) },
-                            label = { Text(clipName, fontSize = 10.sp) },
-                            modifier = Modifier.height(26.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { onAnimChange(prop.animIndex, !prop.animPlaying, prop.animLoop, false) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (prop.animPlaying) theme.warning else theme.success
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        modifier = Modifier.weight(1f).height(30.dp)
-                    ) {
-                        Icon(
-                            if (prop.animPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.Black,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (prop.animPlaying) "Pause" else "Play", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    IconButton(
-                        onClick = { onAnimChange(prop.animIndex, prop.animPlaying, prop.animLoop, true) },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Default.Replay, contentDescription = "Reset Anim", tint = theme.onSurface, modifier = Modifier.size(16.dp))
-                    }
-
-                    FilterChip(
-                        selected = prop.animLoop,
-                        onClick = { onAnimChange(prop.animIndex, prop.animPlaying, !prop.animLoop, false) },
-                        label = { Text("Loop", fontSize = 10.sp) },
-                        modifier = Modifier.height(26.dp)
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onDelete,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.error),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                modifier = Modifier.fillMaxWidth().height(30.dp)
-            ) {
-                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Delete Prop", fontSize = 11.sp)
-            }
         }
     }
 }

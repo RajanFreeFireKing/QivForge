@@ -21,8 +21,12 @@ data class CustomModelEntry(
 
 data class MapPropUiItem(
     val id: Int,
+    val parentId: Int = 0,
     val assetId: String,
     val name: String,
+    val category: String = "Props",
+    val visible: Boolean = true,
+    val locked: Boolean = false,
     val posX: Float,
     val posY: Float,
     val posZ: Float,
@@ -232,8 +236,12 @@ object MapLayoutSerializer {
                     val sc = pObj.optJSONArray("scale")
                     NativeBridge.mapAddRestoredProp(
                         id = pObj.optInt("id", i + 1),
+                        parentId = pObj.optInt("parentId", 0),
                         assetId = pObj.optString("assetId", "house"),
                         name = pObj.optString("name", "Prop_${i + 1}"),
+                        category = pObj.optString("category", "Props"),
+                        visible = pObj.optBoolean("visible", true),
+                        locked = pObj.optBoolean("locked", false),
                         px = pos?.optDouble(0, 0.0)?.toFloat() ?: 0f,
                         py = pos?.optDouble(1, 0.0)?.toFloat() ?: 0f,
                         pz = pos?.optDouble(2, 0.0)?.toFloat() ?: 0f,
@@ -289,8 +297,12 @@ object MapLayoutSerializer {
                 list.add(
                     MapPropUiItem(
                         id = o.optInt("id", 0),
+                        parentId = o.optInt("parentId", 0),
                         assetId = o.optString("assetId", "house"),
                         name = o.optString("name", "Prop"),
+                        category = o.optString("category", "Props"),
+                        visible = o.optBoolean("visible", true),
+                        locked = o.optBoolean("locked", false),
                         posX = pos?.optDouble(0, 0.0)?.toFloat() ?: 0f,
                         posY = pos?.optDouble(1, 0.0)?.toFloat() ?: 0f,
                         posZ = pos?.optDouble(2, 0.0)?.toFloat() ?: 0f,
