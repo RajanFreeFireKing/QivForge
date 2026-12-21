@@ -1,10 +1,13 @@
 package io.qivora.qivforge
 
 import io.qivora.qivforge.engine.NativeBridge
+import io.qivora.qivforge.mapeditor.AssetThumbnailGenerator
+import io.qivora.qivforge.mapeditor.BrMarkerType
 import io.qivora.qivforge.mapeditor.BrushShapeMode
 import io.qivora.qivforge.mapeditor.CustomModelEntry
 import io.qivora.qivforge.mapeditor.MapLayoutSerializer
 import io.qivora.qivforge.mapeditor.MapToolMode
+import io.qivora.qivforge.mapeditor.ScatterBiomeMode
 import io.qivora.qivforge.mapeditor.StampPreset
 import io.qivora.qivforge.mapeditor.parseRulerState
 import org.junit.Assert.assertArrayEquals
